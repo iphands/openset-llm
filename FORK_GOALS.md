@@ -63,6 +63,7 @@ checked against these on 2026-12-14 and match.
 | `mainline/apply.sh` | applies `mainline/kernels/*` and `mainline/patches/0*.patch` to the llama.cpp checkout. **Both are empty today**: the engine is llama.cpp exactly as released |
 | `serve` | `--model qwen4-35b-a3b`: one thread per physical core, 16k context, the model card's sampling, speculation only with `--spec`; `--model-file` / `OPENSET_LLM_MODEL_FILE` for a copy you downloaded yourself; the ternary models' switches are refused |
 | `bench/quick.sh` | the new model, `--model-file`, `--thread-sweep 5,8,10,20`, `--spec-depth 1,2,3` (one `--spec` row per draft depth), `-- <llama-server flags>` for every row; the report names the load average, governor and huge-page setting |
+| `bench/profile.sh` | time per function for a decode run, sampled inside the server process (gperftools): no root, no `perf`. `myscripts/Dockerfile.profile` puts it and the profiler on top of the published image |
 | `myscripts/` | `Dockerfile`, `build`, `run`, `publish` (below) |
 | `tests/test_qwen4_model.py` | 22 tests for all of the above, without a network or a compiler |
 
@@ -161,10 +162,20 @@ rootless podman does. Record:
 4. ~~The tensor types in the file.~~ Done from the headers: "The weights, by type" above.
 5. A breakdown of one decode run by function: the Q8_0, Q6_K, Q5_K and Q4_K dot products, the expert matmul
    (`GGML_OP_MUL_MAT_ID`) against the plain one, the engram lookup, sampling. This sets the order for G2.
-   The image's libraries keep their symbol tables. `perf` needs root on noir. Without root: a throwaway
-   image `FROM` the published one with a sampling profiler that runs inside the process (gperftools,
-   `LD_PRELOAD=libprofiler.so`), which needs nothing from the kernel. Not tried yet. If that fails, one
-   root command, `sysctl kernel.perf_event_paranoid=1`, lets `perf` run in a container.
+   The image's libraries keep their symbol tables. `perf` needs root on noir, so `bench/profile.sh` samples
+   from inside the process instead (gperftools, `LD_PRELOAD`), which needs nothing from the kernel:
+
+   ```sh
+   podman build -f myscripts/Dockerfile.profile --build-arg BASE=docker.io/iphands/openset-llm:qwen4-<commit> \
+          -t openset-llm-profile bench
+   podman run --rm -v /main/scratch/ai/llm/models/gguf:/models:ro -v "$PWD/out:/out" openset-llm-profile --out /out
+   ```
+
+   Tried on cosmo with only noir's CPU variants in the container (2026-12-14, 2 prompts x 64 tokens,
+   16 threads, 11.4 tok/s, 13,498 samples). **Not noir, and a short run**; it shows the method works and
+   what the names look like: llamafile's Q8_0 matmul (`tinyBLAS_Q0_AVX::gemm`) 23 %, `ggml_vec_dot_q8_0_q8_0`
+   18 %, threads waiting in libgomp 14 %, the tiled expert path (`tiled_run_microtile`) 12 %,
+   `ggml_vec_dot_q6_K_q8_K` 7 %, `q5_K` 4 %, `q4_K` 3 %, `ggml_vec_dot_bf16` 2.5 %.
 
 Write the numbers into `docs/qwen4.md` with date, commit and command, in the style of `docs/models.md`.
 
