@@ -238,8 +238,10 @@ before the draft-head and Q6_K changes): the Q8_0 column kernel 21 %, Q6_K 19 %,
 Q4_K 7 %. Next:
 
 1. Profile again with everything on: the draft head and Q6_K change that picture.
-2. Columns for 5 to 8 tokens, if a deeper draft becomes worth it: the kernels take 4; the row stays in cache
-   between groups of 4 columns, so it is a change to the hooks, not to the kernels.
+2. ~~Columns for 5 to 8 tokens.~~ Tried (2026-12-14): letting the dense hook take up to 8 columns, in groups of 4
+   with the row in cache, makes depth 4 0.97x depth 3 instead of 0.91x (`bench/ab.sh`, per prompt 0.91 to 1.06),
+   but not faster than depth 3: fewer drafts are accepted (67 against 74 %). Depth 3 stays, so the change was not
+   kept. Worth trying again only with a better draft head.
 3. Q4_K and Q5_K expert columns are worth little: in a verify step of 4 tokens, 32 expert choices over 256
    experts per layer, so most experts see one token. A faster single-token Q4_K / Q5_K routine is not worth it
    either: llama.cpp's own read at 94 to 96 % of a plain read with 10 threads (89 to 93 % at the down
