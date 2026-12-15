@@ -93,32 +93,33 @@ No run is needed for this: the tensor table is in the file. Share of the 23 GiB 
 Q5_K 38 %, Q4_K 29 %, Q6_K 23 %, Q8_0 7.5 %, the rest (IQ4_NL token embedding, F32, BF16) 2 %.
 The second file is one tensor, `per_layer_token_embd.weight` (128 x 160,003,584, IQ4_NL): the engram table.
 
-The routed experts (256 per layer, 8 used per token, 41 layers):
+The file has 41 blocks. Blocks 0 to 39 are the model; block 40 belongs to the MTP head (`nextn`), is Q5_K
+throughout, and is loaded only with `--spec` (without it the server logs "model has unused tensor blk.40...").
 
-| Layers | gate, up (2048 x 512 each) | down (512 x 2048) |
+The routed experts (256 per block, 8 used per token):
+
+| Blocks | gate, up (2048 x 512 each) | down (512 x 2048) |
 |---|---|---|
 | 0 to 15 | Q4_K | Q5_K |
 | 16 to 23 | Q4_K | Q6_K |
 | 24 to 39 | Q5_K | Q6_K |
-| 40 | Q5_K | Q5_K |
 
-Everything else that is multiplied is Q8_0 in all layers but one (one layer of each is Q5_K), except
-`output.weight`, which is Q6_K.
+Everything else that is multiplied in blocks 0 to 39 is Q8_0, and `output.weight` is Q6_K.
 
-**Weights read per token, an estimate from the shapes**: every 2-D weight matrix counted once per token, 8 of
-256 experts, without the embedding lookups, the engram layer and the MTP head. It comes to 3.35B, which
-agrees with the "A3B" in the name. It counts weights, not time, and assumes the graph multiplies each
-matrix in full once per token; `src/models/qwen4exp.cpp` was not read for it.
+**Weights read per token in plain decoding, an estimate from the shapes**: every 2-D weight matrix of blocks
+0 to 39 and the output counted once per token, 8 of 256 experts, without the embedding lookups and the
+engram layer. It comes to 3.29B, which agrees with the "A3B" in the name. It counts weights, not time, and
+assumes the graph multiplies each matrix in full once per token; `src/models/qwen4exp.cpp` was not read for it.
 
 | By type | Share | | By tensor | Share |
 |---|---|---|---|---|
-| Q8_0 | 52 % | | `attn_qkv_gate` (2048 x 12288, 30 layers, Q8_0) | 22.5 % |
-| Q6_K | 21 % | | `output.weight` (2048 x 248320, Q6_K) | 15.2 % |
-| Q5_K | 14 % | | routed experts: gate, up, down | 30.8 % (Q4_K 12.0, Q5_K 12.8, Q6_K 6.0) |
-| Q4_K | 12 % | | `ssm_out` (30 layers, Q8_0) | 7.5 % |
-| F32 | 0.6 % | | the four `hc_*` matrices | 10.3 % |
-| | | | `attn_q`, `attn_output`, `attn_k`, `attn_v` (11 layers) | 8.9 % |
-| | | | shared expert | 3.8 % |
+| Q8_0 | 53.3 % | | `attn_qkv_gate` (2048 x 12288, 30 blocks, Q8_0) | 23.0 % |
+| Q6_K | 21.6 % | | `output.weight` (2048 x 248320, Q6_K) | 15.5 % |
+| Q4_K | 12.2 % | | routed experts: gate, up, down | 30.6 % (Q4_K 12.2, Q5_K 12.2, Q6_K 6.1) |
+| Q5_K | 12.2 % | | the four `hc_*` matrices (Q8_0) | 10.3 % |
+| F32 | 0.6 % | | `attn_q`, `attn_output`, `attn_k`, `attn_v` (10 blocks, Q8_0) | 8.3 % |
+| | | | `ssm_out` (30 blocks, Q8_0) | 7.7 % |
+| | | | shared expert (Q8_0) | 3.8 % |
 
 So by weight count the routed experts are under a third of a token, Q4_K is an eighth, and more than half
 is Q8_0. The profile (G1.5) has to say what that is in time: a Q8_0 dot product costs less per weight than
@@ -192,7 +193,7 @@ Where the work goes, in llama.cpp `v1.1.1`:
 | `src/models/qwen4exp.cpp` | the model graph (1514 lines): experts, shared expert, SSM, engram, MTP |
 
 **The order below was written before the weights were counted and is open until G1.5.** By weight count
-Q8_0 is 52 % of a token and Q4_K 12 % ("The weights, by type"), so "a Q4_K kernel first" is unlikely to be
+Q8_0 is 53 % of a token and Q4_K 12 % ("The weights, by type"), so "a Q4_K kernel first" is unlikely to be
 right: the Q8_0 path through `ggml_compute_forward_mul_mat` (`attn_qkv_gate`, `ssm_out`) and the Q6_K
 `output.weight` are each larger than all Q4_K weights together.
 
@@ -269,7 +270,7 @@ DRY_RUN=1 ./myscripts/publish     # what would be pushed. The real run is the ow
 
 1. Does two threads per core collapse on Ivy Bridge as it did on Zen 2 (G1.1)?
 2. ~~Which tensor types hold the weights the expert path reads (G1.4)?~~ Answered: Q4_K, Q5_K and Q6_K in
-   about equal parts by layer ("The weights, by type"). What is still open is their share of the time.
+   about equal parts by block ("The weights, by type"). What is still open is their share of the time.
 3. Is the engram lookup a measurable share of a token? The table is 11.5 GB and read by hashed lookup; on
    noir it sits on btrfs with `compress=zstd:3`, and the first read of each page comes from disk. By count
    it is 24 rows of 128 values per token (3 n-gram sizes, 8 heads), so probably not once the pages are in memory.
