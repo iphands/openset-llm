@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # bench/profile.sh: where the time of decoding goes, by function, without root and without perf.
 #
-#   ./bench/profile.sh                       # 4 prompts x 96 tokens with ./serve's defaults, the 40 hottest functions
+#   ./bench/profile.sh                       # decoding: the 4 shortest prompts x 96 tokens, the 40 hottest functions
+#   ./bench/profile.sh --phase prefill       # reading prompts: the 4 longest prompts, one token each
 #   ./bench/profile.sh --prompts 6 --tokens 128 --top 60 --out /out
 #   ./bench/profile.sh -- --spec --threads 8 # everything after -- goes to ./serve (which has its own -- for llama-server)
 #
 # It samples the server from inside the process with the gperftools CPU profiler (LD_PRELOAD, a timer signal), so it
 # needs nothing from the kernel: it works where kernel.perf_event_paranoid keeps perf away, and in a rootless container.
 # Sampling is switched on after the model has loaded and one request has warmed it up, and off before the server
-# stops, so loading is not in the numbers. Needs libprofiler and pprof (Debian and Ubuntu: google-perftools,
+# stops, so loading is not in the numbers. The two phases run different code: llama.cpp's batched matmuls (llamafile,
+# the tiled K-quant path) only take a matmul with several token columns, and a decoded token has one. So each run
+# profiles one phase, and the report says how much of the sampled time the other phase still took. Needs libprofiler and pprof (Debian and Ubuntu: google-perftools,
 # libgoogle-perftools4t64, binutils); myscripts/Dockerfile.profile adds them to the image.
 #
 # Shares are of CPU time over all threads. Threads that wait for work spin inside the OpenMP runtime (libgomp), and
@@ -17,15 +20,16 @@
 # (omp_get_num_procs for the wait loop, for one): read those rows as "inside that library".
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-PORT=8192; NP=4; NTOK=96; TOP=40; OUT=; HZ=250; SERVE_ARGS=()
+PORT=8192; NP=4; NTOK=96; TOP=40; OUT=; HZ=250; PHASE=decode; SERVE_ARGS=()
 while [ $# -gt 0 ]; do case $1 in
   --prompts|--tokens|--port|--top|--hz)
     case ${2:-} in ''|*[!0-9]*) echo "$1 takes a positive number (got: ${2:-nothing})" >&2; exit 2 ;; esac
     [ -n "${2//0/}" ] || { echo "$1 takes a positive number (got: $2)" >&2; exit 2; } ;;&
   --prompts) NP=$2; shift ;; --tokens) NTOK=$2; shift ;; --port) PORT=$2; shift ;; --top) TOP=$2; shift ;; --hz) HZ=$2; shift ;;
   --out) [ -n "${2:-}" ] || { echo "--out takes a folder" >&2; exit 2; }; OUT=$2; shift ;;
+  --phase) case ${2:-} in decode|prefill) PHASE=$2; shift ;; *) echo "--phase takes decode or prefill (got: ${2:-nothing})" >&2; exit 2 ;; esac ;;
   --) shift; SERVE_ARGS=("$@"); break ;;
-  -h|--help) sed -n 2,17p "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n 2,21p "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "unknown option: $1 (flags for ./serve go after --)" >&2; exit 2 ;; esac; shift; done
 LIB=${LIBPROFILER:-}
 for f in /usr/lib/*/libprofiler.so.0 /usr/lib64/libprofiler.so.0 /usr/lib/libprofiler.so.0; do
@@ -58,24 +62,32 @@ for _ in $(seq 1 "$LOAD_S"); do
 done
 [ "$ready" = 1 ] || { echo "the server did not answer on port $PORT within $LOAD_S s" >&2; exit 1; }
 
-run() {   # run <prompts> <tokens>: greedy completions; prints "decode tok/s, prompt tok/s" medians
-  python3 - "$HERE/bench/prompts24.jsonl" "$PORT" "$1" "$2" <<'PY'
+run() {   # run <prompts> <tokens> <phase>: greedy completions; prints the speeds and how the time split between phases
+  python3 - "$HERE/bench/prompts24.jsonl" "$PORT" "$1" "$2" "$3" <<'PY'
 import json, statistics as st, sys, urllib.request
-path, port, n, ntok = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+path, port, n, ntok, phase = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
 P = [json.loads(l) for l in open(path)]
-P = P[:: max(1, len(P) // n)][:n]
-dec, pp, tok = [], [], 0
+size = lambda p: sum(len(m["content"]) for m in p["messages"])
+# decode: the shortest prompts, so reading them is a small part of the time; prefill: the longest, one token each
+P = sorted(P, key=size, reverse=(phase == "prefill"))[:n]
+if phase == "prefill":
+    ntok = 1
+dec, pp, ptok, dtok, pms, dms = [], [], 0, 0, 0.0, 0.0
 for p in P:
     body = {"messages": p["messages"], "max_tokens": ntok, "temperature": 0, "cache_prompt": False}
     rq = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"})
     t = json.load(urllib.request.urlopen(rq, timeout=1800))["timings"]
-    dec.append(t["predicted_per_second"]); pp.append(t["prompt_per_second"]); tok += t["predicted_n"]
-print(f"{st.median(dec):.2f} decode tok/s, {st.median(pp):.1f} prompt tok/s (medians), {tok} tokens decoded")
+    dec.append(t["predicted_per_second"]); pp.append(t["prompt_per_second"])
+    ptok += t["prompt_n"]; dtok += t["predicted_n"]; pms += t["prompt_ms"]; dms += t["predicted_ms"]
+share = 100 * (pms if phase == "decode" else dms) / max(pms + dms, 1e-9)
+other = "reading the prompts" if phase == "decode" else "decoding"
+print(f"{st.median(dec):.2f} decode tok/s, {st.median(pp):.1f} prompt tok/s (medians); {ptok} prompt tokens read, "
+      f"{dtok} decoded; {share:.0f} % of the time was {other}")
 PY
 }
-run 1 16 >/dev/null                         # warm-up: the first request pages weights in
+run 1 16 decode >/dev/null                  # warm-up: the first request pages weights in
 kill -USR2 "$PID"; sleep 0.2
-speed=$(run "$NP" "$NTOK")
+speed=$(run "$NP" "$NTOK" "$PHASE")
 kill -USR2 "$PID"
 for _ in $(seq 1 50); do [ -s "$OUT/cpu.prof.0" ] && break; sleep 0.2; done
 [ -s "$OUT/cpu.prof.0" ] || { echo "no profile was written to $OUT/cpu.prof.0 (see $OUT/server.log)" >&2; exit 1; }
@@ -86,10 +98,10 @@ sleep 0.5; mode=$(grep -m1 '^serving on' "$OUT/server.log" | sed 's/.*(\(.*\))/\
 stop
 cat <<OUT_
 
-**openset-llm decode profile** (\`bench/profile.sh\`, $(date -u +%Y-%m-%d), $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ //'))
+**openset-llm $PHASE profile** (\`bench/profile.sh --phase $PHASE\`, $(date -u +%Y-%m-%d), $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ //'))
 
 - $mode
-- $NP prompts x $NTOK tokens, greedy, with the profiler on: $speed
+- $([ "$PHASE" = decode ] && echo "the $NP shortest prompts x $NTOK tokens" || echo "the $NP longest prompts x 1 token"), greedy, with the profiler on: $speed
 - $(head -1 "$OUT/functions.txt"), $HZ samples per CPU-second. Columns: samples, share, running total, then the same with callees
 
 \`\`\`

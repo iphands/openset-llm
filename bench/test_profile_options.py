@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import shutil
@@ -32,9 +33,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.reply({"status": "ok"})
     def do_POST(self):
-        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        self.rfile_body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         state["requests"] += 1
-        self.reply({"timings": {"predicted_per_second": 10.0, "prompt_per_second": 50.0, "predicted_n": 8}})
+        body = json.loads(self.rfile_body)
+        state.setdefault("max_tokens", []).append(body["max_tokens"])
+        state.setdefault("sizes", []).append(sum(len(m["content"]) for m in body["messages"]))
+        open(os.environ["TEST_ROOT"] + "/requests", "w").write(json.dumps({k: state[k] for k in ("max_tokens", "sizes")}))
+        self.reply({"timings": {"predicted_per_second": 10.0, "prompt_per_second": 50.0, "predicted_n": 8,
+                                "prompt_n": 20, "prompt_ms": 100.0, "predicted_ms": 300.0}})
     def log_message(self, *args):
         pass
 print(f"serving on http://127.0.0.1:{port}/v1 (a stand-in)", file=sys.stderr, flush=True)
@@ -86,6 +92,7 @@ class ProfileScriptTest(unittest.TestCase):
             result = subprocess.run(["bash", str(root / "bench/profile.sh"), "--port", str(port), "--out",
                                      str(root / "out"), *args], env=env, capture_output=True, text=True, timeout=120)
             read = lambda name: (root / name).read_text().strip() if (root / name).exists() else None
+            self.requests = json.loads(read("requests") or "{}")
             return result, read("started"), read("profiler"), root
 
     def test_only_the_measured_requests_are_sampled_and_the_table_is_printed(self):
@@ -95,10 +102,25 @@ class ProfileScriptTest(unittest.TestCase):
         self.assertTrue(started.endswith("--no-webui --spec --threads 5"), started)
         self.assertEqual(profiler, f"{root}/out/cpu.prof 12 99 {root}/libprofiler.so.0")
         self.assertIn("- a stand-in\n", result.stdout)
-        self.assertIn("3 prompts x 8 tokens, greedy, with the profiler on: 10.00 decode tok/s, 50.0 prompt tok/s (medians), 24 tokens decoded", result.stdout)
+        self.assertIn("the 3 shortest prompts x 8 tokens, greedy, with the profiler on: 10.00 decode tok/s, 50.0 prompt "
+                      "tok/s (medians); 60 prompt tokens read, 24 decoded; 25 % of the time was reading the prompts", result.stdout)
+        self.assertIn("**openset-llm decode profile**", result.stdout)
+        measured = self.requests["sizes"][1:]                                            # after the warm-up
+        self.assertEqual(self.requests["max_tokens"], [16, 8, 8, 8])
+        self.assertEqual(measured, sorted(measured))
+        self.assertLessEqual(max(measured), 600)                                         # the short ones
         self.assertIn("- Total: 3 samples, 99 samples per CPU-second", result.stdout)   # 3 requests, not the warm-up
         self.assertIn("a_function", result.stdout)
         self.assertNotIn("its_caller", result.stdout)                                    # --top 1
+
+    def test_the_prefill_phase_reads_the_longest_prompts_for_one_token_each(self):
+        result, _, _, _ = self.run_profile("--phase", "prefill", "--prompts", "2")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("**openset-llm prefill profile**", result.stdout)
+        self.assertIn("the 2 longest prompts x 1 token", result.stdout)
+        self.assertIn("75 % of the time was decoding", result.stdout)
+        self.assertEqual(self.requests["max_tokens"], [16, 1, 1])
+        self.assertGreater(min(self.requests["sizes"][1:]), 2000)
 
     def test_bad_values_and_a_missing_profiler_are_refused_before_a_server_starts(self):
         for option in ("--prompts", "--tokens", "--port", "--top", "--hz"):
@@ -108,6 +130,10 @@ class ProfileScriptTest(unittest.TestCase):
                     self.assertEqual(result.returncode, 2, result.stderr)
                     self.assertIn(f"{option} takes a positive number", result.stderr)
                     self.assertIsNone(started)
+        result, started, _, _ = self.run_profile("--phase", "both")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("--phase takes decode or prefill", result.stderr)
+        self.assertIsNone(started)
         result, started, _, _ = self.run_profile(lib=False)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("libprofiler.so.0 not found", result.stderr)
