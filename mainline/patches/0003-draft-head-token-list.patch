@@ -1,0 +1,94 @@
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -587,6 +587,69 @@
+     res->t_logits = cur;
+ }
+ 
++// openset-llm (mainline/patches/0003): the draft head over a list of frequent tokens.
++// Every drafted token runs the output head, 2048 x 248320 (0.42 GB of Q6_K), and on a CPU that is read from memory each
++// time. With GGML_IVB_DRAFT_VOCAB=N the draft graph uses a copy of N of its rows instead, the tokens listed in
++// GGML_IVB_DRAFT_IDS (one id per line, most frequent first; without the file, ids 0 to N-1), and gives every other
++// token -inf. The target model still verifies every draft with the full head, so this changes which tokens can be
++// drafted, never which are accepted. Port of the ternary engine's X1 draft head (patches/0003-x1-speculation.patch).
++#include "ggml-backend.h"
++#include <fstream>
++static ggml_tensor * ivb_dh = nullptr, * ivb_dh_ids = nullptr;
++static void ivb_draft_head_init(const ggml_tensor * out) {
++    static bool done = false;
++    if (done) {
++        return;
++    }
++    const char * e = getenv("GGML_IVB_DRAFT_VOCAB");
++    if (!e || atoll(e) <= 0) {
++        done = true;
++        return;
++    }
++    // a graph can be built before the weights are loaded (memory fitting): copy only from real, host-resident weights
++    if (!out || !out->data || !out->buffer || !ggml_backend_buffer_is_host(out->buffer) || ggml_backend_buffer_get_size(out->buffer) == 0) {
++        return;
++    }
++    done = true;
++    if (out->extra) {   // a repacked layout: its rows are not where nb[1] says
++        LLAMA_LOG_WARN("openset-llm: the output head is repacked, no draft head over a token list\n");
++        return;
++    }
++    const int64_t n_voc = out->ne[1];
++    const int64_t N = std::min<int64_t>(atoll(e), n_voc);
++    std::vector<int32_t> ids;
++    std::vector<char> seen(n_voc, 0);
++    if (const char * f = getenv("GGML_IVB_DRAFT_IDS")) {
++        std::ifstream in(f);
++        long long t;
++        while ((int64_t) ids.size() < N && in >> t) {
++            if (t >= 0 && t < n_voc && !seen[t]) { seen[t] = 1; ids.push_back((int32_t) t); }
++        }
++    }
++    for (int64_t t = 0; (int64_t) ids.size() < N && t < n_voc; ++t) {   // fill up from the start of the vocabulary
++        if (!seen[t]) { seen[t] = 1; ids.push_back((int32_t) t); }
++    }
++    std::sort(ids.begin(), ids.end());
++    ggml_init_params ip = { 4 * ggml_tensor_overhead(), nullptr, true };
++    ggml_context * ctx = ggml_init(ip);
++    ivb_dh     = ggml_new_tensor_2d(ctx, out->type, out->ne[0], N);
++    ivb_dh_ids = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, N);
++    ggml_set_name(ivb_dh, "ivb_draft_head");
++    // the CPU backend is loaded at run time in a portable build: find its buffer type through the registry
++    ggml_backend_dev_t cpu = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
++    ggml_backend_buffer_type_t buft = cpu ? ggml_backend_dev_buffer_type(cpu) : nullptr;
++    if (!buft || !ggml_backend_alloc_ctx_tensors_from_buft(ctx, buft)) {
++        ivb_dh = ivb_dh_ids = nullptr;
++        return;
++    }
++    for (int64_t i = 0; i < N; ++i) {
++        memcpy((char *) ivb_dh->data + i * ivb_dh->nb[1], (const char *) out->data + (int64_t) ids[i] * out->nb[1], out->nb[1]);
++    }
++    memcpy(ivb_dh_ids->data, ids.data(), N * sizeof(int32_t));
++    LLAMA_LOG_INFO("openset-llm: draft head over %lld of %lld tokens (%s), %.1f MiB\n", (long long) N, (long long) n_voc,
++                   getenv("GGML_IVB_DRAFT_IDS") ? "id file" : "ids 0..N-1", ggml_nbytes(ivb_dh) / 1048576.0);
++}
++
+ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
+     graph(params, no_build{}) {
+     GGML_ASSERT(hparams.n_layer_nextn == 1 && "qwen4exp MTP has a single block");
+@@ -673,7 +736,20 @@
+     cb(cur, "result_norm", -1);
+     res->t_embd = cur;
+ 
+-    cur = build_lora_mm(model.output, cur);
++    ivb_draft_head_init(model.output);
++    if (ivb_dh) {
++        // the listed tokens' logits, scattered into a vocabulary-wide row of -inf
++        const int64_t n_k   = ivb_dh->ne[1];
++        const int64_t n_out = cur->ne[1];
++        const int64_t n_voc = model.output->ne[1];
++        ggml_tensor * lk   = build_lora_mm(ivb_dh, cur);                                          // [n_k, n_out]
++        ggml_tensor * full = ggml_new_tensor_3d(ctx0, GGML_TYPE_F32, 1, n_voc, n_out);
++        full = ggml_fill(ctx0, full, -INFINITY);
++        full = ggml_set_rows(ctx0, full, ggml_reshape_3d(ctx0, lk, 1, n_k, n_out), ggml_reshape_2d(ctx0, ivb_dh_ids, n_k, 1));
++        cur = ggml_reshape_2d(ctx0, full, n_voc, n_out);
++    } else {
++        cur = build_lora_mm(model.output, cur);
++    }
+     cb(cur, "result_output", -1);
+     res->t_logits = cur;
+ }

@@ -4,5 +4,6 @@
 demo/
 docs/
 data/
+!data/x1-draft-ids.txt
 tests/
 **/__pycache__/

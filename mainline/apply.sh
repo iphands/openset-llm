@@ -14,6 +14,8 @@
 #   patches/0001-ivb-q8_0-cols.patch for CPUs with AVX and no AVX2; GGML_IVB=0 turns it off at run time
 #   kernels/ivb-q6_K-cols.h          the same for Q6_K (the output head, some experts), dense and expert matmuls;
 #   patches/0002-ivb-q6_K-cols.patch GGML_IVB=q8_0 or GGML_IVB=q6_k picks one kernel
+#   patches/0003-draft-head-token-list.patch   the draft head over a list of frequent tokens instead of all 248,320
+#                                    (GGML_IVB_DRAFT_VOCAB=N, GGML_IVB_DRAFT_IDS=data/x1-draft-ids.txt)
 # install.sh builds the result for the CPU it runs on or, with --portable, for every x86-64 variant, of which a CPU with
 # AVX and F16C but no AVX2 gets "ivybridge".
 set -eu

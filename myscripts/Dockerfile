@@ -27,6 +27,9 @@ COPY --from=build /opt/openset-llm/bin-mainline /opt/openset-llm/bin-mainline
 COPY install.sh serve /opt/openset-llm/app/
 COPY scripts/smoke-test.sh /opt/openset-llm/app/scripts/
 COPY bench/quick.sh bench/prompts24.jsonl /opt/openset-llm/app/bench/
+# the token list of the draft head (mainline/patches/0003: GGML_IVB_DRAFT_IDS), the ternary engine's X1 list: the same
+# token ids in Qwen4's vocabulary
+COPY data/x1-draft-ids.txt /opt/openset-llm/app/data/
 ARG FORK_REF=unknown
 LABEL org.opencontainers.image.source="https://github.com/iphands/openset-llm" \
       org.opencontainers.image.revision="$FORK_REF" \
