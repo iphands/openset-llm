@@ -237,8 +237,9 @@ BUILD=1; { [ -n "$BIN_URL" ] || [ "$MODEL_ONLY" = 1 ]; } && BUILD=0
 # An engine already built from these sources leaves this run no engine work, so decide the cache here,
 # before the tool checks: a cached install must not be asked for a compiler it will not use.
 if [ "$BUILD" = 1 ]; then
-  stamp="$FORK_SHA portable=$PORTABLE $(cat "$HERE/install.sh" "$HERE/patches/apply.sh" "$HERE"/patches/*.patch "$HERE"/kernels/* | cksum | cut -d' ' -f1)"
-  if [ "$ENGINE" = mainline ]; then   # the other engine base is identified by its own commit and its own sources
+  if [ "$ENGINE" != mainline ]; then
+    stamp="$FORK_SHA portable=$PORTABLE $(cat "$HERE/install.sh" "$HERE/patches/apply.sh" "$HERE"/patches/*.patch "$HERE"/kernels/* | cksum | cut -d' ' -f1)"
+  else   # the other engine base is identified by its own commit and its own sources; patches/ and kernels/ need not exist
     mainline_sources=("$HERE/install.sh" "$HERE/mainline/apply.sh")
     for f in "$HERE"/mainline/patches/*.patch "$HERE"/mainline/kernels/*; do [ -f "$f" ] && mainline_sources+=("$f"); done
     stamp="$MAINLINE_SHA portable=$PORTABLE $(cat "${mainline_sources[@]}" | cksum | cut -d' ' -f1)"

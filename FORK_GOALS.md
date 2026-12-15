@@ -62,14 +62,14 @@ checked against these on 2026-12-14 and match.
 | `serve` | `--model qwen4-35b-a3b`: one thread per physical core, 16k context, the model card's sampling, speculation only with `--spec`; `--model-file` / `OPENSET_LLM_MODEL_FILE` for a copy you downloaded yourself; the ternary models' switches are refused |
 | `bench/quick.sh` | the new model, `--model-file`, `--thread-sweep 5,8,10,20` |
 | `myscripts/` | `Dockerfile`, `build`, `run`, `publish` (below) |
-| `tests/test_qwen4_model.py` | 21 tests for all of the above, without a network or a compiler |
+| `tests/test_qwen4_model.py` | 22 tests for all of the above, without a network or a compiler |
 
 Kept on purpose: the ternary models install, check and start exactly as upstream (their tests pass
 unchanged), so upstream can still be merged. Their engine is in `bin/`, this model's in `bin-mainline/`.
 
 ### Checked so far
 
-- Tests: `python3 -m unittest discover -s tests -p 'test_*.py'` gives 137 run, 1 failure. The failure
+- Tests: `python3 -m unittest discover -s tests -p 'test_*.py'` gives 138 run, 1 failure. The failure
   (`test_adaptive_depth_bounds`) is upstream's and fails on an untouched checkout on cosmo as well: it
   links `-lubsan`, which that machine does not have. `bench/`: 110 run, all pass.
 - `./myscripts/build` on cosmo: the image builds (184 MB), the engine reports

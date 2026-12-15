@@ -221,6 +221,18 @@ class InstallQwen4(unittest.TestCase):
         self.assertIn("already built", result.stdout)
         self.assertEqual((self.work / "cmake").read_text(), before)
 
+    def test_the_engine_builds_from_its_own_sources_alone(self):
+        # the image build copies install.sh and mainline/ only: the ternary engine's patches/ and kernels/ are absent
+        logs = self.engine_tools()
+        (self.prefix / "bin-mainline/llama-server").unlink()
+        source = self.work / "source"
+        shutil.copytree(ROOT / "mainline", source / "mainline")
+        shutil.copy(ROOT / "install.sh", source / "install.sh")
+        result = subprocess.run(["/bin/bash", str(source / "install.sh"), "--model", MODEL, "--engine-only", "--portable"],
+                                env={**self.env, **logs}, text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertTrue(os.access(self.prefix / "bin-mainline/llama-server", os.X_OK))
+
     def test_without_portable_the_engine_is_built_for_this_cpu(self):
         logs = self.engine_tools()
         (self.prefix / "bin-mainline/llama-server").unlink()
