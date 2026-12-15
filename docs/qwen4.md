@@ -170,6 +170,11 @@ head and draft probability 0.5, both kernels):
 
 No prompt was slower with speculation, so it is on by default (`--no-spec` turns it off).
 
+The image of commit `426727a` as built for publishing, `serve` with no settings changed against `--no-spec`
+(`bench/ab.sh`, the 6 shortest prompts x 96 tokens, A B B A, 2026-12-14): **8.06 -> 12.35 tok/s**, every prompt
++40 to +65 %, median +55 %, 77 % of drafts accepted. Gains on other runs of the session were +31 to +38 %: the
+prompts and the machine's load differ; read it as about +30 to +55 % depending on the text.
+
 ## Container image
 
 `myscripts/build` makes an image with the engine for every x86-64 CPU variant (the build happens inside

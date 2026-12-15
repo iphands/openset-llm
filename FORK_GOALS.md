@@ -136,7 +136,9 @@ The image `qwen4-e91e8ad` is on Docker Hub and the owner runs it on noir. G1 is 
   the smallest difference these runs can show). Prompt reading: 23 to 27 tok/s.
 - That is close to the memory system's limit. noir reads 38 GB/s with all cores (12 DDR3 modules on 4
   channels); a token reads about 3.1 GB of weights, so about 82 ms against the 117 to 122 ms a token takes.
-- `--spec`: 18 to 27 % faster at the median (depths 1 to 3), with some prompts slower than plain decoding.
+- `--spec`: 18 to 27 % faster at the median (depths 1 to 3) with stock llama.cpp, with some prompts slower than
+  plain decoding. With this fork's kernels, draft head and settings (G3) it is on by default: 8.06 -> 12.35 tok/s
+  for the image of `426727a`, every prompt faster (docs/qwen4.md).
 - The experiments ran as the unprivileged user `helper` in rootless podman (no root, no `perf`).
 
 ### Not done, not measured
