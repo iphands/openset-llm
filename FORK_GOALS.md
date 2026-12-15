@@ -218,15 +218,30 @@ Kernels for the verify step (each bit-identical per column to llama.cpp's single
 | Kernel | On noir | Kept |
 |---|---|---|
 | Q8_0 columns: one weight row against 2 to 4 columns per pass (`mainline/kernels/ivb-q8_0-cols.h`, `patches/0001`) | from memory, 10 threads: 2/3/4 columns take 1.35/1.84/2.37x one column, llamafile's tile 2.03/3.54/3.49x (`bench/ivb/q8_0-cols-bench.cpp`). In the engine, same image, off then on, twice in opposite orders: depth 2 9.81/9.67 -> 10.58/10.97 tok/s (**+11 %**), depth 3 10.19/10.79 -> 11.74/10.86 (**+8 %**), depth 1 and plain decoding unchanged | yes |
-| Q6_K columns (`kernels/ivb-q6_K-cols.h`): the 6-bit unpacking and scales once per weight row instead of once per column, for the output head and the experts' Q6_K down projections | one cosmo core: 2/3/4 columns 1.33/2.28/2.56x one column against 1.90/2.75/3.59x. Not measured on noir yet | pending |
+| Q6_K columns (`kernels/ivb-q6_K-cols.h`, `patches/0002`): the 6-bit unpacking and scales once per weight row instead of once per column, for the output head and the experts' Q6_K down projections | one cosmo core: 2/3/4 columns 1.33/2.28/2.56x one column against 1.90/2.75/3.59x. In the engine (`bench/ab.sh`): +1.5 % at depth 2 and at depth 3, every prompt faster | yes |
+
+Other changes to speculation, measured the same way (docs/qwen4.md, "This fork's kernels on noir"):
+
+| Change | On noir | Kept |
+|---|---|---|
+| The draft head over the 65,536 most frequent tokens (`patches/0003`, the ternary engine's X1 list): a draft no longer reads the 0.42 GB output head | +5.6 % at depth 3, every prompt; same replies | yes, `serve` sets it |
+| Stop a draft below probability 0.5 (`--spec-draft-p-min`, llama.cpp's own) | +3.8 % at depth 3; 0.7 no better | yes, `serve` sets it |
+| Depth 3 against 2 and 4 | 3 beats 2 by about 3 % and 4 by 9 % (5 tokens are past the column kernels) | depth 3 |
+| Speculation on by default | faster than plain decoding on all 14 prompts tried, +8 to +69 %, median +31 to +38 % | yes |
 
 Also seen: llamafile's tile gives different bits from the single-token routine (73 % of results in the benchmark), so
 with stock llama.cpp a verify step does not compute these matmuls as plain decoding does. Greedy replies with
 speculation equal plain decoding's on 13 of 24 prompts (cosmo, noir's CPU variant), with the Q8_0 kernel on or off.
 
-Next, from a profile of speculative decoding with the kernels on (`bench/profile.sh -- --spec --spec-depth 3`):
-the Q4_K and Q5_K expert matmuls in the same way, and the draft head, which runs the 0.42 GB output head once per
-drafted token. Make `--spec` the default only once no prompt is slower with it than without.
+Where a speculative step's time goes now (`bench/profile.sh -- --spec --spec-depth 3`, noir, the Q8_0 kernel on,
+before the draft-head and Q6_K changes): the Q8_0 column kernel 21 %, Q6_K 19 %, threads waiting 14 %, Q5_K 13 %,
+Q4_K 7 %. Next:
+
+1. Profile again with everything on: the draft head and Q6_K change that picture.
+2. Columns for 5 to 8 tokens, if a deeper draft becomes worth it: the kernels take 4; the row stays in cache
+   between groups of 4 columns, so it is a change to the hooks, not to the kernels.
+3. Q4_K and Q5_K expert columns are worth little: in a verify step of 4 tokens, 32 expert choices over 256
+   experts per layer, so most experts see one token.
 
 ### G4. Agent loops (optional)
 
