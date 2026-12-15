@@ -146,6 +146,30 @@ With the kernel, depth 3 is 1.37x plain decoding (mean of the two runs). Every c
 as llama.cpp's single-token routine, so plain decoding gives the same replies as before; with speculation, 13 of 24
 replies equal plain decoding's whether the kernel is on or off (cosmo, `ivybridge` variant).
 
+The rest was measured with `bench/ab.sh`: one image, two settings, arms in the order A B B A, the same 4 short
+prompts x 96 tokens in each, compared per prompt (about 3 minutes an A/B; noir's own services make single long runs
+noisier than paired short ones). The image is `qwen4-b011e73-dirty`: the three patches below on top of `b011e73`.
+
+| Change | A -> B, tok/s (median of the arms) | B / A per prompt | Replies |
+|---|---|---|---|
+| Q6_K against 2 to 4 tokens in one pass (`patches/0002`), depth 3 | 10.82 -> 11.06 | 1.009 to 1.019 | 24 of 24 identical |
+| the same, depth 2 | 11.11 -> 11.31 | 1.005 to 1.049 | |
+| the draft head over the 65,536 most frequent tokens (`patches/0003`), depth 3, 4 rounds | 10.40 -> 10.84 | 1.053 to 1.075 | 24 of 24 identical |
+| stop a draft below probability 0.5 (`--spec-draft-p-min 0.5`), depth 3 | 11.30 -> 11.59 | 1.012 to 1.060 | |
+| 0.7 instead of 0.5 | 11.10 -> 11.09 | 0.953 to 1.075 | |
+| depth 4 instead of 3 (all of the above) | 11.33 -> 10.19 | 0.861 to 0.920 | |
+| depth 2 instead of 3 (all of the above) | 11.83 -> 11.36 | 0.897 to 1.023 | |
+
+**All of it together, against plain decoding** (`serve`'s default now: `--spec` at depth 3 with the token-list draft
+head and draft probability 0.5, both kernels):
+
+| Prompts | plain | speculation | per prompt |
+|---|---|---|---|
+| the 8 shortest, 96 tokens, A B B A | 8.33 | **11.41** | +27 to +54 %, median **+38 %** |
+| `quick.sh`'s 6 (long ones among them), 64 tokens, one round | 8.14 | **10.68** | +8 to +69 %, median **+31 %** |
+
+No prompt was slower with speculation, so it is on by default (`--no-spec` turns it off).
+
 ## Container image
 
 `myscripts/build` makes an image with the engine for every x86-64 CPU variant (the build happens inside
