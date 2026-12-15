@@ -302,5 +302,6 @@ DRY_RUN=1 ./myscripts/publish     # what would be pushed. The real run is the ow
    of keeping the 11.5 GB table in memory; on noir the file is in the page cache.
 4. ~~Is memory bandwidth or compute the limit at 10 threads?~~ Memory, for the largest part: Q8_0 and Q6_K
    read at about memory speed (G1.5, G2). Five threads give about 80 % of ten.
-5. `--presence-penalty 1.5` is the model card's non-thinking default and `serve` sets it. It may hurt
-   code generation; a request can override it. Decide after using it.
+5. ~~`--presence-penalty 1.5` may hurt code generation.~~ Decided (owner, 2026-12-14): `serve` is set up for
+   coding, thinking on at reasoning effort xhigh with the coding sampling settings (temperature 0.6, top-p 0.95,
+   top-k 20, presence penalty 0); `--no-think` gives the non-thinking settings with 1.5.

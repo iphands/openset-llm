@@ -43,8 +43,8 @@ checks both. The weights are Apache 2.0 and are not redistributed here.
 | | Default | Change it with |
 |---|---|---|
 | Threads | one per physical core | `--threads N` |
-| Context | 16,384 tokens | `--ctx N` |
-| Thinking | off, with the model card's sampling for it (temperature 0.7, top-p 0.8, top-k 20, presence penalty 1.5) | `--think` (temperature 1.0, top-p 0.95, top-k 20) |
+| Context | 65,536 tokens: thinking at xhigh and the code after it outgrow 16k. The attention cache is small (about 9 GB more memory at 64k than the mapped model on cosmo); reading a long prompt is slow on noir (about 23 tok/s), later turns reuse llama.cpp's prompt cache | `--ctx N` |
+| Thinking | on, reasoning effort **xhigh** (the template's levels: xhigh, high, low, off), with the coding sampling settings: temperature 0.6, top-p 0.95, top-k 20, min-p 0, presence penalty 0 (the Qwen3.6 card's "thinking mode for precise coding tasks"; Qwen4's card gives one thinking profile, temperature 1.0, and none for coding) | `--effort high` or `low`; `--no-think`: no thinking, the Qwen4 card's non-thinking settings (temperature 0.7, top-p 0.8, top-k 20, presence penalty 1.5) |
 | Speculative decoding with the model's own MTP head | on: drafts 3 tokens ahead over the 65,536 most frequent tokens and stops at draft probability 0.5. On noir faster than plain decoding on all 14 prompts tried, by 8 to 69 % ([This fork's kernels on noir](#this-forks-kernels-on-noir)). Off with `--multi` | `--no-spec`; `--spec-depth N`; `--spec` keeps it on with `--multi` |
 | Several requests at once | one | `--multi N`: llama-server's own slots, `--ctx` each |
 

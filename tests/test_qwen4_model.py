@@ -302,20 +302,21 @@ class ServeQwen4(unittest.TestCase):
     def test_defaults(self):
         argv, notes = self.argv()
         self.assertEqual(self.value(argv, "-m"), str(self.mdir / "model-00001-of-00002.gguf"))
-        self.assertEqual(self.value(argv, "-c"), "16384")
+        self.assertEqual(self.value(argv, "-c"), "65536")
         self.assertEqual(self.value(argv, "-np"), "1")
         self.assertIn("--jinja", argv)
-        self.assertEqual(self.value(argv, "--reasoning"), "off")
         self.assertEqual(self.value(argv, "--alias"), "openset-llm")
-        # the model card's non-thinking sampling
-        self.assertEqual([self.value(argv, f) for f in ("--temp", "--top-p", "--top-k", "--presence-penalty")],
-                         ["0.7", "0.8", "20", "1.5"])
+        # set up for coding: thinking at xhigh, the coding sampling settings (temperature 0.6, no presence penalty)
+        self.assertEqual(self.value(argv, "--reasoning"), "on")
+        self.assertEqual(self.value(argv, "--reasoning-effort"), "xhigh")
+        self.assertEqual([self.value(argv, f) for f in ("--temp", "--top-p", "--top-k", "--min-p", "--presence-penalty")],
+                         ["0.6", "0.95", "20", "0", "0"])
         self.assertEqual(self.value(argv, "--spec-type"), "draft-mtp")
         # the 8 GB guard rails of the ternary models are not this model's
         for flag in ("--cache-ram", "--ctx-checkpoints", "-ub", "-ctk"):
             self.assertNotIn(flag, argv)
         self.assertIn(f"(model: {MODEL}, engine: llama.cpp, threads: 10 of 10 cores / 20 logical, speculation: on at "
-                      "depth 3, draft head over 65536 tokens, streams: 1, ctx: 16384, thinking: off)", notes)
+                      "depth 3, draft head over 65536 tokens, streams: 1, ctx: 65536, thinking: xhigh)", notes)
 
     def test_one_thread_per_physical_core(self):
         self.assertEqual(self.value(self.argv()[0], "-t"), "10")
@@ -370,12 +371,25 @@ class ServeQwen4(unittest.TestCase):
         self.assertEqual(json.loads(env_file.read_text())["GGML_IVB_DRAFT_VOCAB"], "32768")
         self.assertIn("draft head over 32768 tokens", notes)
 
-    def test_thinking_uses_the_model_cards_thinking_sampling(self):
-        argv, notes = self.argv("--think")
-        self.assertEqual(self.value(argv, "--reasoning"), "on")
-        self.assertEqual([self.value(argv, f) for f in ("--temp", "--top-p", "--top-k")], ["1.0", "0.95", "20"])
-        self.assertNotIn("--presence-penalty", argv)
-        self.assertIn("thinking: on", notes)
+    def test_thinking_effort_and_the_instruct_settings_without_it(self):
+        self.assertEqual(self.argv("--think")[0], self.argv()[0])              # thinking is the default already
+        for level in ("high", "low"):
+            argv, notes = self.argv("--effort", level)
+            self.assertEqual(self.value(argv, "--reasoning-effort"), level)
+            self.assertIn(f"thinking: {level})", notes)
+        argv, notes = self.argv("--no-think")
+        self.assertEqual(self.value(argv, "--reasoning"), "off")
+        self.assertNotIn("--reasoning-effort", argv)
+        # the Qwen4 card's non-thinking sampling
+        self.assertEqual([self.value(argv, f) for f in ("--temp", "--top-p", "--top-k", "--min-p", "--presence-penalty")],
+                         ["0.7", "0.8", "20", "0", "1.5"])
+        self.assertIn("thinking: off)", notes)
+        for bad in ("max", "off", ""):
+            result = self.serve("--effort", bad)
+            self.assertEqual(result.returncode, 2, bad)
+            self.assertIn("--effort takes xhigh, high or low", result.stderr)
+        self.assertIn("needs a value", self.serve("--effort").stderr)
+        self.assertEqual(self.value(self.argv("--ctx", "16384")[0], "-c"), "16384")
 
     def test_the_ternary_models_switches_are_refused(self):
         for flag in ("--kv8", "--kv6", "--kv5", "--fl128", "--spec-adapt", "--no-x1"):

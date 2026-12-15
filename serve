@@ -20,8 +20,10 @@
 #   ./serve --spec-adapt          # EXPERIMENTAL: adaptive draft depth (--spec-depth N; default 3, 5 on >= 12 GB RAM)
 #   ./serve --model 9b            # which installed model: 27b, 27b-2.5, 9b, 4b, 2b, qwen4-35b-a3b (also OPENSET_LLM_MODEL).
 #                                 #   Default: the one ./install.sh --model prepared last, else 27b
-#   ./serve --model qwen4-35b-a3b # Qwen4-35B-A3B, 4-bit, on mainline llama.cpp (docs/qwen4.md): one thread per core, 16k
-#                                 #   context, speculation on (depth 3; --no-spec). The ternary models' flags (--kv8, --kv6,
+#   ./serve --model qwen4-35b-a3b # Qwen4-35B-A3B, 4-bit, on mainline llama.cpp (docs/qwen4.md): set up for coding. It thinks
+#                                 #   at xhigh effort with the coding sampling settings (--effort high|low; --no-think: no
+#                                 #   thinking, the card's instruct settings), 64k context, one thread per core, speculation
+#                                 #   on (depth 3; --no-spec). The ternary models' flags (--kv8, --kv6,
 #                                 #   --kv5, --fl128, --spec-adapt, --no-x1) do not apply to it.
 #   ./serve --model qwen4-35b-a3b --model-file /path/to/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
 #                                 # a copy you downloaded yourself (also OPENSET_LLM_MODEL_FILE); its second file,
@@ -34,9 +36,10 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PREFIX=${OPENSET_LLM_HOME:-$HOME/.openset-llm}
 HOST=127.0.0.1; PORT=8080; CTX=; THREADS=; SPEC=1; SPEC_FORCE=0; X1=1; MULTI=0; THINK=off; EXTRA=(); ADAPT=0; DEPTH=; FL128=0; KV8=0; KVQ=0; RESUME=1; WEBUI=1; MODEL_ID=${OPENSET_LLM_MODEL:-}
 MODEL_PATH=${OPENSET_LLM_MODEL_FILE:-}
+THINK_SET=0; EFFORT=; EFFORT_SET=0
 while [ $# -gt 0 ]; do
   case $1 in
-    --host|--port|--ctx|--threads|--multi|--spec-depth|--model|--model-file) [ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 2; } ;;&
+    --host|--port|--ctx|--threads|--multi|--spec-depth|--model|--model-file|--effort) [ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 2; } ;;&
     --host) HOST=$2; shift ;;
     --port) PORT=$2; shift ;;
     --ctx) CTX=$2; shift ;;
@@ -47,7 +50,9 @@ while [ $# -gt 0 ]; do
     --no-spec) SPEC=0 ;;
     --spec) SPEC_FORCE=1 ;;
     --no-x1) X1=0 ;;
-    --think) THINK=on ;;
+    --think) THINK=on; THINK_SET=1 ;;
+    --no-think) THINK=off; THINK_SET=1 ;;
+    --effort) EFFORT=$2; EFFORT_SET=1; shift ;;
     --spec-adapt) ADAPT=1 ;;
     --spec-depth) DEPTH=$2; shift ;;
     --fl128) FL128=1 ;;
@@ -56,7 +61,7 @@ while [ $# -gt 0 ]; do
     --no-resume) RESUME=0 ;;
     --no-webui) WEBUI=0 ;;
     --) shift; EXTRA=("$@"); break ;;
-    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,/^set -euo/{/^set -euo/d;p}' "$0"; exit 0 ;;
     *) echo "unknown option: $1 (pass llama-server flags after --)" >&2; exit 2 ;;
   esac
   shift
@@ -133,7 +138,15 @@ if [ "$ENGINE" = mainline ]; then
     echo "--kv8, --kv6, --kv5, --fl128, --spec-adapt and --no-x1 belong to the ternary models; the $MODEL_ID model runs on mainline llama.cpp" >&2
     exit 2
   fi
-  NP=1; CTX=${CTX:-16384}
+  # Set up for coding (the owner's choice, 2026-12-14). Thinking on at reasoning effort xhigh, which this model's chat
+  # template accepts (xhigh, high, low, off), with the coding sampling settings: the Qwen3.6 card's "thinking mode for
+  # precise coding tasks", temperature 0.6, top-p 0.95, top-k 20, min-p 0, presence penalty 0 (the Qwen4 card gives one
+  # thinking profile, temperature 1.0, and no coding one; a presence penalty taxes every name code repeats). --no-think:
+  # the Qwen4 card's non-thinking settings. 64k context: xhigh thinking and the code after it outgrow 16k.
+  [ "$THINK_SET" = 1 ] || THINK=on
+  [ "$EFFORT_SET" = 1 ] || EFFORT=xhigh
+  case $EFFORT in xhigh|high|low) ;; *) echo "--effort takes xhigh, high or low (got: $EFFORT); --no-think turns thinking off" >&2; exit 2 ;; esac
+  NP=1; CTX=${CTX:-65536}
   if [ "$MULTI" -ge 2 ]; then   # llama-server's own parallel slots; --ctx is per stream, as with the other models
     [ "$MULTI" -gt 8 ] && { echo "--multi: at most 8 streams" >&2; exit 2; }
     [ "$CTX" -le $((2147483647 / MULTI)) ] || { echo "--ctx times --multi must not exceed 2147483647" >&2; exit 2; }
@@ -141,9 +154,14 @@ if [ "$ENGINE" = mainline ]; then
   fi
   CTX_TOTAL=$((CTX * NP))
   args=(-m "$MODEL" -t "$THREADS" -c "$CTX_TOTAL" -np "$NP" --jinja --reasoning "$THINK" --host "$HOST" --port "$PORT")
-  # the model card's sampling settings as the server's defaults; a request that sets its own wins
-  if [ "$THINK" = on ]; then args+=(--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0)
-  else args+=(--temp 0.7 --top-p 0.8 --top-k 20 --min-p 0 --presence-penalty 1.5); fi
+  # sampling settings as the server's defaults (above); a request that sets its own wins
+  if [ "$THINK" = on ]; then
+    args+=(--reasoning-effort "$EFFORT" --temp 0.6 --top-p 0.95 --top-k 20 --min-p 0 --presence-penalty 0)
+    THINKNAME=$EFFORT
+  else
+    args+=(--temp 0.7 --top-p 0.8 --top-k 20 --min-p 0 --presence-penalty 1.5)
+    THINKNAME=off
+  fi
   [ "$WEBUI" = 0 ] && args+=(--no-webui)
   ALIAS=openset-llm
   for a in "${EXTRA[@]}"; do case $a in -a|--alias) ALIAS= ;; esac; done
@@ -173,9 +191,10 @@ if [ "$ENGINE" = mainline ]; then
   case $SHOW in *:*) SHOW=[$SHOW] ;; esac
   BIND=$HOST; case $BIND in *:*) BIND=[$BIND] ;; esac
   [ "$WEBUI" = 1 ] && echo "chat: open http://$SHOW:$PORT in a browser (the page answers once the model has loaded)" >&2
-  echo "serving on http://$BIND:$PORT/v1 (model: $MODEL_ID, engine: llama.cpp, threads: $THREADS of ${CORES:-?} cores / $LOGICAL logical, speculation: $SPECNAME, streams: $NP, ctx: $CTX_TOTAL, thinking: $THINK)" >&2
+  echo "serving on http://$BIND:$PORT/v1 (model: $MODEL_ID, engine: llama.cpp, threads: $THREADS of ${CORES:-?} cores / $LOGICAL logical, speculation: $SPECNAME, streams: $NP, ctx: $CTX_TOTAL, thinking: $THINKNAME)" >&2
   exec "$BIN/llama-server" "${args[@]}" "${EXTRA[@]}"
 fi
+[ "$EFFORT_SET" = 0 ] || { echo "--effort belongs to the qwen4-35b-a3b model; the $MODEL_ID model thinks with --think" >&2; exit 2; }
 CKPT=1; RESUME_MODE=full
 if [ "$MULTI" -ge 2 ]; then
   # X2: N streams share each pass over the weights. --ctx is per stream here. Speculation is off (X1/MTP + X2 is untested).
