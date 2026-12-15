@@ -1,0 +1,26 @@
+#!/bin/sh
+# Apply this repository's changes for the second engine base to a mainline llama.cpp checkout at the commit install.sh
+# pins (MAINLINE_SHA). Idempotent: the patched files are reset first.
+#   sh mainline/apply.sh <llama.cpp checkout>
+#
+# This base runs the models the pinned PrismML fork cannot load (qwen4-35b-a3b: docs/qwen4.md). It is kept apart from
+# patches/ and kernels/, which belong to the fork and identify its prebuilt engine (install.sh --engine-id).
+#
+# 1. mainline/kernels/*          -> ggml/src/ggml-cpu/
+# 2. mainline/patches/0*.patch   in order
+#
+# Both are empty today: the engine is llama.cpp as released, and install.sh builds it for the CPU it runs on (or, with
+# --portable, every x86-64 variant, of which a CPU with AVX and F16C but no AVX2 gets "ivybridge").
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+src=${1:?usage: apply.sh <llama.cpp checkout>}
+git -C "$src" checkout -q -- .
+for k in "$here"/kernels/*; do
+  [ -f "$k" ] || continue
+  cp "$k" "$src/ggml/src/ggml-cpu/"
+done
+for p in "$here"/patches/0*.patch; do
+  [ -f "$p" ] || continue
+  git -C "$src" apply "$p"
+  echo "applied: $(basename "$p")"
+done

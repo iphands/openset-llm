@@ -18,24 +18,32 @@
 #   ./serve --kv8                 # EXPERIMENTAL: int8 attention cache: 43 % less cache memory, helps on long prompts; not exact
 #   ./serve --fl128               # EXPERIMENTAL: a faster variant that is not bit-identical
 #   ./serve --spec-adapt          # EXPERIMENTAL: adaptive draft depth (--spec-depth N; default 3, 5 on >= 12 GB RAM)
-#   ./serve --model 9b            # which installed model: 27b, 27b-2.5, 9b, 4b, 2b (also OPENSET_LLM_MODEL). Default: the one
-#                                 #   ./install.sh --model prepared last, else 27b
+#   ./serve --model 9b            # which installed model: 27b, 27b-2.5, 9b, 4b, 2b, qwen4-35b-a3b (also OPENSET_LLM_MODEL).
+#                                 #   Default: the one ./install.sh --model prepared last, else 27b
+#   ./serve --model qwen4-35b-a3b # Qwen4-35B-A3B, 4-bit, on mainline llama.cpp (docs/qwen4.md): one thread per core, 16k
+#                                 #   context, speculation off unless --spec. The ternary models' flags (--kv8, --kv6,
+#                                 #   --kv5, --fl128, --spec-adapt, --no-x1) do not apply to it.
+#   ./serve --model qwen4-35b-a3b --model-file /path/to/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+#                                 # a copy you downloaded yourself (also OPENSET_LLM_MODEL_FILE); its second file,
+#                                 #   ...-00002-of-00002.gguf, must be in the same folder
 #   ./serve -- <extra llama-server flags>
 #
 # Defaults are the fastest settings.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PREFIX=${OPENSET_LLM_HOME:-$HOME/.openset-llm}
-HOST=127.0.0.1; PORT=8080; CTX=; THREADS=$(nproc); SPEC=1; SPEC_FORCE=0; X1=1; MULTI=0; THINK=off; EXTRA=(); ADAPT=0; DEPTH=; FL128=0; KV8=0; KVQ=0; RESUME=1; WEBUI=1; MODEL_ID=${OPENSET_LLM_MODEL:-}
+HOST=127.0.0.1; PORT=8080; CTX=; THREADS=; SPEC=1; SPEC_FORCE=0; X1=1; MULTI=0; THINK=off; EXTRA=(); ADAPT=0; DEPTH=; FL128=0; KV8=0; KVQ=0; RESUME=1; WEBUI=1; MODEL_ID=${OPENSET_LLM_MODEL:-}
+MODEL_PATH=${OPENSET_LLM_MODEL_FILE:-}
 while [ $# -gt 0 ]; do
   case $1 in
-    --host|--port|--ctx|--threads|--multi|--spec-depth|--model) [ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 2; } ;;&
+    --host|--port|--ctx|--threads|--multi|--spec-depth|--model|--model-file) [ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 2; } ;;&
     --host) HOST=$2; shift ;;
     --port) PORT=$2; shift ;;
     --ctx) CTX=$2; shift ;;
     --threads) THREADS=$2; shift ;;
     --multi) MULTI=$2; shift ;;
     --model) MODEL_ID=$2; shift ;;
+    --model-file) MODEL_PATH=$2; shift ;;
     --no-spec) SPEC=0 ;;
     --spec) SPEC_FORCE=1 ;;
     --no-x1) X1=0 ;;
@@ -48,7 +56,7 @@ while [ $# -gt 0 ]; do
     --no-resume) RESUME=0 ;;
     --no-webui) WEBUI=0 ;;
     --) shift; EXTRA=("$@"); break ;;
-    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
     *) echo "unknown option: $1 (pass llama-server flags after --)" >&2; exit 2 ;;
   esac
   shift
@@ -57,18 +65,40 @@ done
 # BIG_KB: the RAM from which the small-machine limits below (context with speculation, the faster speculation mode,
 # the compact-cache context caps) no longer apply. The 27B models: 12 GB. The smaller ones: 7 GB, so an 8 GB machine
 # keeps their speculation on at any --ctx up to 32768 (measured 2026-12-09 on 8 vCPU / 8 GB boxes: docs/models.md).
+# ENGINE: prism = the pinned PrismML fork with this repository's kernels; mainline = llama.cpp as released (install.sh).
+ENGINE=prism; BIN=$PREFIX/bin; MODEL_FILE=model.gguf
 case $MODEL_ID in
   27b) MDIR=$PREFIX/models; BIG_KB=12000000 ;;
   27b-2.5) MDIR=$PREFIX/models/$MODEL_ID; BIG_KB=12000000 ;;
   9b|4b|2b) MDIR=$PREFIX/models/$MODEL_ID; BIG_KB=7000000 ;;
-  *) echo "unknown model: $MODEL_ID (choose 27b, 27b-2.5, 9b, 4b or 2b)" >&2; exit 2 ;;
+  qwen4-35b-a3b) MDIR=$PREFIX/models/$MODEL_ID; BIG_KB=0; ENGINE=mainline; BIN=$PREFIX/bin-mainline; MODEL_FILE=model-00001-of-00002.gguf ;;
+  *) echo "unknown model: $MODEL_ID (choose 27b, 27b-2.5, 9b, 4b, 2b or qwen4-35b-a3b)" >&2; exit 2 ;;
 esac
 BIG_GB=$((BIG_KB / 1000000))
-BIN=$PREFIX/bin; MODEL=$MDIR/model.gguf
+MODEL=$MDIR/$MODEL_FILE
+if [ -n "$MODEL_PATH" ]; then
+  # a model file from somewhere else. Only for the model that is loaded as downloaded: the ternary models are prepared
+  # by install.sh (a head is attached to most of them), so a raw download of one is not what this engine expects.
+  [ "$ENGINE" = mainline ] || { echo "--model-file is for the qwen4-35b-a3b model; the $MODEL_ID model is prepared by ./install.sh" >&2; exit 2; }
+  [ -f "$MODEL_PATH" ] || { echo "--model-file: no such file: $MODEL_PATH" >&2; exit 1; }
+  MODEL=$MODEL_PATH
+fi
 [ -x "$BIN/llama-server" ] && [ -f "$MODEL" ] || {
   if [ "$MODEL_ID" = 27b ]; then echo "not installed: run ./install.sh first" >&2
+  elif [ -n "$MODEL_PATH" ]; then echo "the engine for the $MODEL_ID model is not installed: run ./install.sh --model $MODEL_ID --engine-only first" >&2
   else echo "the $MODEL_ID model is not installed: run ./install.sh --model $MODEL_ID first" >&2; fi
   exit 1; }
+# Threads. The ternary models keep one per logical CPU, as before. The mainline engine gets one per physical core:
+# a second thread on the same core adds nothing to these kernels, and a 12-core / 24-thread machine was measured 28
+# times slower with 24 threads than with 12 (issue #198).
+LOGICAL=$(nproc); CORES=
+if [ "$ENGINE" = mainline ]; then
+  CORES=$(awk -F: '/^physical id/ {p = $2} /^core id/ {c[p "," $2] = 1} END {n = 0; for (k in c) n++; if (n) print n}' /proc/cpuinfo 2>/dev/null || true)
+  case $CORES in ''|*[!0-9]*) CORES= ;; esac
+  # a container limited to fewer CPUs than the machine has cores: nproc is the limit
+  [ -z "$CORES" ] || [ "$CORES" -le "$LOGICAL" ] || CORES=$LOGICAL
+fi
+[ -n "$THREADS" ] || THREADS=${CORES:-$LOGICAL}
 [ -f "$MDIR/no-mtp" ] && SPEC=0
 # RAM for the guard rails below: MemTotal, or the container's memory limit when that is lower (Docker and other container hosts
 # report the host's MemTotal; install.sh already checks the cgroup the same way)
@@ -96,6 +126,43 @@ for numeric_name in PORT THREADS CTX MULTI DEPTH; do
 done
 # a TCP port is 16 bits; 0 lets llama-server pick a free one
 [ "$PORT" -le 65535 ] || { echo "--port takes a port number up to 65535 (got: $PORT)" >&2; exit 2; }
+if [ "$ENGINE" = mainline ]; then
+  # llama.cpp as released. None of this repository's ternary kernels, speculation cycle, compact attention caches or
+  # resume patches are in this engine, so their switches are refused, not ignored.
+  if [ "$KV8" = 1 ] || [ "$KVQ" != 0 ] || [ "$FL128" = 1 ] || [ "$ADAPT" = 1 ] || [ "$X1" = 0 ]; then
+    echo "--kv8, --kv6, --kv5, --fl128, --spec-adapt and --no-x1 belong to the ternary models; the $MODEL_ID model runs on mainline llama.cpp" >&2
+    exit 2
+  fi
+  NP=1; CTX=${CTX:-16384}
+  if [ "$MULTI" -ge 2 ]; then   # llama-server's own parallel slots; --ctx is per stream, as with the other models
+    [ "$MULTI" -gt 8 ] && { echo "--multi: at most 8 streams" >&2; exit 2; }
+    [ "$CTX" -le $((2147483647 / MULTI)) ] || { echo "--ctx times --multi must not exceed 2147483647" >&2; exit 2; }
+    NP=$MULTI
+  fi
+  CTX_TOTAL=$((CTX * NP))
+  args=(-m "$MODEL" -t "$THREADS" -c "$CTX_TOTAL" -np "$NP" --jinja --reasoning "$THINK" --host "$HOST" --port "$PORT")
+  # the model card's sampling settings as the server's defaults; a request that sets its own wins
+  if [ "$THINK" = on ]; then args+=(--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0)
+  else args+=(--temp 0.7 --top-p 0.8 --top-k 20 --min-p 0 --presence-penalty 1.5); fi
+  [ "$WEBUI" = 0 ] && args+=(--no-webui)
+  ALIAS=openset-llm
+  for a in "${EXTRA[@]}"; do case $a in -a|--alias) ALIAS= ;; esac; done
+  [ -n "$ALIAS" ] && args+=(--alias "$ALIAS")
+  # Speculation with the model's own multi-token-prediction head: off until it has been measured on a CPU. --spec turns
+  # it on, drafting 2 tokens ahead (--spec-depth N).
+  SPECNAME=off
+  if [ "$SPEC" = 1 ] && [ "$SPEC_FORCE" = 1 ]; then
+    args+=(--spec-type draft-mtp --spec-draft-n-max "${DEPTH:-2}"); SPECNAME="on (draft ${DEPTH:-2})"
+  fi
+  export LD_LIBRARY_PATH="$BIN${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  SHOW=$HOST
+  case $HOST in 0.0.0.0) SHOW=127.0.0.1 ;; ::) SHOW=::1 ;; esac
+  case $SHOW in *:*) SHOW=[$SHOW] ;; esac
+  BIND=$HOST; case $BIND in *:*) BIND=[$BIND] ;; esac
+  [ "$WEBUI" = 1 ] && echo "chat: open http://$SHOW:$PORT in a browser (the page answers once the model has loaded)" >&2
+  echo "serving on http://$BIND:$PORT/v1 (model: $MODEL_ID, engine: llama.cpp, threads: $THREADS of ${CORES:-?} cores / $LOGICAL logical, speculation: $SPECNAME, streams: $NP, ctx: $CTX_TOTAL, thinking: $THINK)" >&2
+  exec "$BIN/llama-server" "${args[@]}" "${EXTRA[@]}"
+fi
 CKPT=1; RESUME_MODE=full
 if [ "$MULTI" -ge 2 ]; then
   # X2: N streams share each pass over the weights. --ctx is per stream here. Speculation is off (X1/MTP + X2 is untested).

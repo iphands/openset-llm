@@ -1,0 +1,8 @@
+# BuildKit reads <Dockerfile>.dockerignore beside the Dockerfile. The image copies a handful of files by name;
+# this only keeps the large things out of the context that is sent to the builder.
+.git
+demo/
+docs/
+data/
+tests/
+**/__pycache__/

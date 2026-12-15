@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Build the Qwen4-35B-A3B image from this checkout: ./myscripts/build
+#
+#   ./myscripts/build              # iphands/openset-llm:qwen4-<commit>; with uncommitted changes: ...-<commit>-dirty
+#   DRY_RUN=1 ./myscripts/build    # print the commands, build nothing
+#   DOCKER=podman ./myscripts/build
+#
+# The engine is compiled inside the image build (myscripts/Dockerfile), never on this machine. It is a portable
+# build, so the image made here runs on the CPU it is meant for (AVX + F16C, no AVX2) and on newer ones.
+# Nothing is pushed: ./myscripts/publish does that, for a clean commit only.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR source=lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+case ${1:-} in -h|--help) sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "${BASH_SOURCE[0]}"; exit 0 ;; esac
+[ $# -eq 0 ] || die "build takes no arguments (./myscripts/build --help)."
+
+ref=$SHA; [ "$DIRTY" = 0 ] || ref=$SHA-dirty
+[ "$DIRTY" = 0 ] || echo "== uncommitted changes: building $TAG_LOCAL (publish will refuse it)"
+run "${DOCKER[@]}" build -f "$ROOT/myscripts/Dockerfile" --build-arg "FORK_REF=$ref" -t "$TAG_LOCAL" "$ROOT"
+# the engine starts, and the variant for a CPU without AVX2 is in the image
+run "${DOCKER[@]}" run --rm --entrypoint /opt/openset-llm/bin-mainline/llama-server \
+    -e LD_LIBRARY_PATH=/opt/openset-llm/bin-mainline "$TAG_LOCAL" --version
+run "${DOCKER[@]}" run --rm --entrypoint /bin/sh "$TAG_LOCAL" -c \
+    'cd /opt/openset-llm/bin-mainline && ls libggml-cpu-*.so && test -f libggml-cpu-ivybridge.so'
+echo "== built $TAG_LOCAL"
+[ "$DIRTY" = 1 ] || echo "== next: ./myscripts/run (try it here), ./myscripts/publish (push it)"

@@ -9,11 +9,14 @@
 #   ./bench/quick.sh --prompts 12 --tokens 256 --port 8191 --threads N
 #   ./bench/quick.sh --model 9b   # measure another installed model (default: the one ./serve starts)
 #   ./bench/quick.sh --ctx 16384  # with another context size (default: ./serve's own, 4096)
+#   ./bench/quick.sh --thread-sweep 5,8,10,20   # one more row per thread count, default settings otherwise
+#   ./bench/quick.sh --model qwen4-35b-a3b --model-file /path/to/...-00001-of-00002.gguf   # a copy you downloaded yourself
 #
 # It starts its own server on a spare port, so stop a running ./serve first on an 8 GB machine (two do not fit).
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-PORT=8191; NP=6; NTOK=128; PLAIN=0; SPECARM=0; THREADS=; MODEL=; CTX=
+PORT=8191; NP=6; NTOK=128; PLAIN=0; SPECARM=0; THREADS=; MODEL=; CTX=; SWEEP=; MODEL_FILE=${OPENSET_LLM_MODEL_FILE:-}
+MODEL=${OPENSET_LLM_MODEL:-}
 while [ $# -gt 0 ]; do case $1 in
   --prompts|--tokens|--port|--threads|--ctx)
     # checked here: a missing value tripped `set -u`, and 0 or a word failed later inside Python with a traceback
@@ -21,12 +24,20 @@ while [ $# -gt 0 ]; do case $1 in
     [ -n "${2//0/}" ] || { echo "$1 takes a positive number (got: $2)" >&2; exit 2; } ;;&
   --plain) PLAIN=1 ;; --spec) SPECARM=1 ;; --prompts) NP=$2; shift ;; --tokens) NTOK=$2; shift ;; --port) PORT=$2; shift ;;
   --threads) THREADS=$2; shift ;; --ctx) CTX=$2; shift ;;
-  --model) [ -n "${2:-}" ] || { echo "--model takes a model id (27b, 27b-2.5, 9b, 4b or 2b)" >&2; exit 2; }; MODEL=$2; shift ;;
-  -h|--help) sed -n 2,13p "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  --model) [ -n "${2:-}" ] || { echo "--model takes a model id (27b, 27b-2.5, 9b, 4b, 2b or qwen4-35b-a3b)" >&2; exit 2; }; MODEL=$2; shift ;;
+  --model-file) [ -n "${2:-}" ] || { echo "--model-file takes the path of a model file" >&2; exit 2; }; MODEL_FILE=$2; shift ;;
+  --thread-sweep)
+    case ${2:-} in ''|*[!0-9,]*|,*|*,|*,,*) echo "--thread-sweep takes thread counts separated by commas, such as 5,8,10 (got: ${2:-nothing})" >&2; exit 2 ;; esac
+    for n in ${2//,/ }; do [ -n "${n//0/}" ] || { echo "--thread-sweep takes positive thread counts (got: $2)" >&2; exit 2; }; done
+    SWEEP=${2//,/ }; shift ;;
+  -h|--help) sed -n 2,15p "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "unknown option: $1" >&2; exit 2 ;; esac; shift; done
 command -v python3 >/dev/null || { echo "python3 is needed" >&2; exit 1; }
 PREFIX=${OPENSET_LLM_HOME:-$HOME/.openset-llm}
-[ -x "$PREFIX/bin/llama-server" ] || { echo "not installed: run ./install.sh (or ./start) first" >&2; exit 1; }
+# the qwen4-35b-a3b model has its own engine (install.sh); a 36 GB model can also take longer than 5 minutes to load
+ENGINE_BIN=$PREFIX/bin; LOAD_S=300
+[ "$MODEL" = qwen4-35b-a3b ] && { ENGINE_BIN=$PREFIX/bin-mainline; LOAD_S=1800; }
+[ -x "$ENGINE_BIN/llama-server" ] || { echo "not installed: run ./install.sh (or ./start) first" >&2; exit 1; }
 if curl -sf "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then echo "port $PORT is in use; pass --port" >&2; exit 1; fi
 LOG=$(mktemp); ROWS=$(mktemp); PID=
 stop() {
@@ -42,16 +53,16 @@ trap 'exit 143' TERM
 
 arm() {   # arm <label> <serve args...>: one server, NP prompts, one result line on stdout
   local label=$1; shift
-  bash "$HERE/serve" --port "$PORT" --no-webui ${THREADS:+--threads "$THREADS"} ${MODEL:+--model "$MODEL"} ${CTX:+--ctx "$CTX"} "$@" >"$LOG" 2>&1 &
+  bash "$HERE/serve" --port "$PORT" --no-webui ${THREADS:+--threads "$THREADS"} ${MODEL:+--model "$MODEL"} ${MODEL_FILE:+--model-file "$MODEL_FILE"} ${CTX:+--ctx "$CTX"} "$@" >"$LOG" 2>&1 &
   PID=$!
   local ready=0
-  for _ in $(seq 1 300); do
+  for _ in $(seq 1 "$LOAD_S"); do
     curl -sf "http://127.0.0.1:$PORT/health" >/dev/null 2>&1 && { ready=1; break; }
     kill -0 "$PID" 2>/dev/null || { echo "the server stopped while loading:" >&2; tail -5 "$LOG" >&2; exit 1; }
     sleep 1
   done
   if [ "$ready" = 0 ]; then
-    echo "the server did not answer on port $PORT within 300 s:" >&2; tail -5 "$LOG" >&2; exit 1
+    echo "the server did not answer on port $PORT within $LOAD_S s:" >&2; tail -5 "$LOG" >&2; exit 1
   fi
   LABEL=$label MODE=$(grep -m1 '^serving on' "$LOG" | sed 's/.*(\(.*\))/\1/') \
   python3 - "$HERE/bench/prompts24.jsonl" "$PORT" "$NP" "$NTOK" <<'PY'
@@ -76,7 +87,7 @@ PY
 
 cpu=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | sed 's/^ //')
 flags=" $(grep -m1 '^flags' /proc/cpuinfo | cut -d: -f2) "
-simd=; for f in avx2 avx_vnni avx512f avx512bw avx512_vnni avx512vbmi; do case "$flags" in *" $f "*) simd="$simd $f" ;; esac; done
+simd=; for f in avx f16c fma avx2 avx_vnni avx512f avx512bw avx512_vnni avx512vbmi; do case "$flags" in *" $f "*) simd="$simd $f" ;; esac; done
 cores=$(lscpu 2>/dev/null | awk -F: '/^Core\(s\) per socket/ {c=$2} /^Socket\(s\)/ {s=$2} END {if (c && s) print c * s}')
 ram=$(awk '/^MemTotal:/ {printf "%.1f", $2 / 1048576}' /proc/meminfo)
 commit=$(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || echo "no git checkout")
@@ -91,13 +102,16 @@ fi
 if [ "$SPECARM" = 1 ]; then
   arm "$SERVE --spec" --spec >> "$ROWS"
 fi
+for n in $SWEEP; do   # the last --threads on serve's command line wins
+  arm "$SERVE --threads $n" --threads "$n" >> "$ROWS"
+done
 rows=$(cat "$ROWS")
 cat <<OUT
 
 **openset-llm quick check** (\`bench/quick.sh\`, commit $commit, $(date -u +%Y-%m-%d))
 
 - CPU: $cpu, ${cores:-?} cores / $(nproc) threads${THREADS:+ (run with --threads $THREADS)}
-- SIMD:${simd:- none of avx2 / avx512}
+- SIMD:${simd:- none of avx / avx2 / avx512}
 - RAM: $ram GiB, $(uname -sr)
 
 | setting | decode tok/s, median [min–max] | prompt tok/s, median | server mode |

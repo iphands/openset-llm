@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Run the image built by ./myscripts/build on this machine: ./myscripts/run [serve flags]
+#
+#   ./myscripts/run                       # chat page and API on http://127.0.0.1:8090 (serve's defaults: 16k context,
+#                                         #   one thread per core, speculation off)
+#   ./myscripts/run --spec --ctx 32768    # anything after the script name goes to ./serve (serve --help)
+#   ./myscripts/run bench --plain --thread-sweep 5,8,10,20   # bench/quick.sh in the container instead of the server
+#   AS_NOIR=1 ./myscripts/run             # use the kernels a CPU without AVX2 gets, on any CPU (see below)
+#   DRY_RUN=1 ./myscripts/run             # print the docker command, start nothing
+#
+# Knobs (env)   default
+#   MODELS      the first of /main/scratch/ai/llm/models/gguf, /mnt/noir/scratch/ai/llm/models/gguf that exists.
+#               Mounted read-only at /models; it must hold Qwen4-35B-A3B-UD-Q4_K_XL-0000{1,2}-of-00002.gguf
+#   PORT        8090, published on 127.0.0.1 only (the server has no authentication)
+#   BIND        127.0.0.1
+#   NAME        openset-qwen4
+#   TAG         the image ./myscripts/build made for this checkout (IMAGE:qwen4-<commit>[-dirty])
+#   AS_NOIR     0. With 1 the CPU variants newer than "ivybridge" are deleted inside this one container before the
+#               server starts, so llama.cpp loads the AVX + F16C kernels that noir's Xeon E5-2690 v2 gets. For checking
+#               that path (and later this fork's kernels for it) on a newer machine. It says nothing about noir's
+#               speed: the numbers that count are measured on noir.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR source=lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+case ${1:-} in -h|--help) sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "${BASH_SOURCE[0]}"; exit 0 ;; esac
+
+TAG=${TAG:-$TAG_LOCAL}
+PORT=${PORT:-8090}; BIND=${BIND:-127.0.0.1}; NAME=${NAME:-openset-qwen4}
+if [ -z "${MODELS:-}" ]; then
+  for d in /main/scratch/ai/llm/models/gguf /mnt/noir/scratch/ai/llm/models/gguf; do
+    [ -d "$d" ] && { MODELS=$d; break; }
+  done
+fi
+[ -n "${MODELS:-}" ] && [ -d "$MODELS" ] || die "no model folder found: set MODELS=/path/to/the/folder/with/the/two/gguf/files."
+first=Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
+for f in "$first" "${first/00001-of/00002-of}"; do
+  [ -f "$MODELS/$f" ] || die "$MODELS/$f is missing (both files of the model have to be in MODELS)."
+done
+if [ "$dry" = 0 ]; then
+  "${DOCKER[@]}" image inspect "$TAG" >/dev/null 2>&1 || die "no local image $TAG: run ./myscripts/build first."
+fi
+
+app=/opt/openset-llm/app
+if [ "${1:-}" = bench ]; then shift; cmd=("$app/bench/quick.sh" "$@"); publish=()
+else cmd=("$app/serve" --host 0.0.0.0 --port 8080 "$@"); publish=(-p "$BIND:$PORT:8080"); fi
+tty=(); [ -t 0 ] && [ -t 1 ] && tty=(-it)
+if [ "${AS_NOIR:-0}" = 1 ]; then
+  # keep x64, sse42, sandybridge and ivybridge; llama.cpp then loads the best of those
+  # shellcheck disable=SC2016  # expanded by the shell inside the container
+  pre='cd /opt/openset-llm/bin-mainline && for f in libggml-cpu-*.so; do case $f in *-x64.so|*-sse42.so|*-sandybridge.so|*-ivybridge.so) ;; *) rm -f "$f" ;; esac; done; echo "AS_NOIR: CPU variants left: $(echo libggml-cpu-*.so)" >&2; exec "$@"'
+  run "${DOCKER[@]}" run --rm "${tty[@]}" --name "$NAME" "${publish[@]}" -v "$MODELS:/models:ro" \
+      --entrypoint /bin/sh "$TAG" -c "$pre" sh "${cmd[@]}"
+else
+  run "${DOCKER[@]}" run --rm "${tty[@]}" --name "$NAME" "${publish[@]}" -v "$MODELS:/models:ro" \
+      --entrypoint "${cmd[0]}" "$TAG" "${cmd[@]:1}"
+fi

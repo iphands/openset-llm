@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Publish the image built by ./myscripts/build to Docker Hub. Run `docker login` first.
+#
+#   ./myscripts/publish              # pushes iphands/openset-llm:qwen4-<commit>, then moves :qwen4 to it
+#   DRY_RUN=1 ./myscripts/publish    # every check, then print the pushes; touches nothing
+#
+# OWNER-ONLY: the owner publishes images. An agent writes this file and may dry-run it, and never runs it for real.
+# A real run needs a terminal on stdin.
+#
+# What is pushed is exactly one commit of this repository:
+#   - the working tree is clean (a -dirty build is for testing here and is refused),
+#   - the local image qwen4-<commit> exists and its revision label is this commit,
+#   - the commit is on the remote, so that the tag names something others can read.
+# The moving tag :qwen4 is what containers build FROM unless they pin the commit tag.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR source=lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+case ${1:-} in -h|--help) sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "${BASH_SOURCE[0]}"; exit 0 ;; esac
+[ $# -eq 0 ] || die "publish takes no arguments (./myscripts/publish --help)."
+
+[ "$dry" = 0 ] || echo "== DRY_RUN"
+if [ "$dry" = 0 ] && [ ! -t 0 ]; then
+  die "needs a terminal on stdin: the owner publishes images by hand." "  rehearse only:  DRY_RUN=1 ./myscripts/publish"
+fi
+[ "$DIRTY" = 0 ] || die "the working tree has uncommitted changes: commit them, run ./myscripts/build, then publish." \
+                        "  $(git -C "$ROOT" status --porcelain --untracked-files=all | head -5 | tr '\n' ' ')"
+rev=$("${DOCKER[@]}" image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$TAG_COMMIT" 2>/dev/null) \
+  || die "no local image $TAG_COMMIT: run ./myscripts/build for this commit first."
+[ "$rev" = "$SHA" ] || die "$TAG_COMMIT was built from '$rev', not from this commit ($SHA): run ./myscripts/build again."
+if ! git -C "$ROOT" branch -r --contains "$SHA" 2>/dev/null | grep -q .; then
+  die "commit ${SHA:0:7} is on no remote branch (as of the last fetch): push it first, so the tag names a commit others can read."
+fi
+
+run "${DOCKER[@]}" push "$TAG_COMMIT"
+run "${DOCKER[@]}" tag "$TAG_COMMIT" "$TAG_MOVING"
+run "${DOCKER[@]}" push "$TAG_MOVING"
+echo "== published $TAG_COMMIT and moved $TAG_MOVING to it"
