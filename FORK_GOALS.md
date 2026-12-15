@@ -28,7 +28,9 @@ exactness test per kernel) on a second engine base, mainline llama.cpp, and writ
 | SIMD | `sse4_1 sse4_2 ssse3 popcnt avx f16c aes pclmulqdq`. **No** `avx2`, `fma`, `bmi1`, `bmi2`, `avx512*` |
 | What that means | 256-bit float operations only; every integer SIMD operation is 128-bit (`pmaddubsw`, `pmaddwd`, `pshufb`); multiply and add are separate (no FMA); 16 xmm/ymm registers |
 | Caches | L1d 32 KiB and L2 256 KiB per core, L3 25 MiB shared |
-| RAM | 64 GB or more free for this (owner's figure) |
+| RAM | 188 GB, about 170 GB of it free or page cache (2026-12-14). Both model files were fully in the page cache then |
+| Settings | transparent huge pages `always`, CPU governor `ondemand`, Debian 13, kernel 6.12. Changing either needs root |
+| Profiling | no `perf` installed and `kernel.perf_event_paranoid=3`: only root can use `perf` (see G1.5) |
 | Model files | `/main/scratch/ai/llm/models/gguf/Qwen4-35B-A3B-UD-Q4_K_XL-0000{1,2}-of-00002.gguf` on noir, mounted on cosmo at `/mnt/noir/scratch/ai/llm/models/gguf/` |
 
 The model, from its card: 35B parameters of which about 3B are used per token (mixture of experts), plus a
@@ -60,7 +62,7 @@ checked against these on 2026-12-14 and match.
 | `install.sh` | model id `qwen4-35b-a3b`; a second engine base, mainline llama.cpp `v1.1.1` (`1579b02`), built into `bin-mainline/`; `--engine-only`; a CPU check that names llama.cpp's kernels for this model |
 | `mainline/apply.sh` | applies `mainline/kernels/*` and `mainline/patches/0*.patch` to the llama.cpp checkout. **Both are empty today**: the engine is llama.cpp exactly as released |
 | `serve` | `--model qwen4-35b-a3b`: one thread per physical core, 16k context, the model card's sampling, speculation only with `--spec`; `--model-file` / `OPENSET_LLM_MODEL_FILE` for a copy you downloaded yourself; the ternary models' switches are refused |
-| `bench/quick.sh` | the new model, `--model-file`, `--thread-sweep 5,8,10,20` |
+| `bench/quick.sh` | the new model, `--model-file`, `--thread-sweep 5,8,10,20`, `--spec-depth 1,2,3` (one `--spec` row per draft depth), `-- <llama-server flags>` for every row; the report names the load average, governor and huge-page setting |
 | `myscripts/` | `Dockerfile`, `build`, `run`, `publish` (below) |
 | `tests/test_qwen4_model.py` | 22 tests for all of the above, without a network or a compiler |
 
@@ -71,7 +73,7 @@ unchanged), so upstream can still be merged. Their engine is in `bin/`, this mod
 
 - Tests: `python3 -m unittest discover -s tests -p 'test_*.py'` gives 138 run, 1 failure. The failure
   (`test_adaptive_depth_bounds`) is upstream's and fails on an untouched checkout on cosmo as well: it
-  links `-lubsan`, which that machine does not have. `bench/`: 110 run, all pass.
+  links `-lubsan`, which that machine does not have. `bench/`: 113 run, all pass.
 - `./myscripts/build` on cosmo: the image builds (184 MB), the engine reports
   `version: 1.1.1-dev (build 1, commit 1579b02)`, and all 14 x86-64 CPU variants are in it, `ivybridge` among them.
 - `AS_NOIR=1 ./myscripts/run` on cosmo (Ryzen 9 5950X) with the real model: with only the `x64`, `sse42`,
@@ -84,11 +86,50 @@ unchanged), so upstream can still be merged. Their engine is in `bin/`, this mod
   inside the image, and `--spec` starts and drafts (11.6 tok/s plain, 16.7 with `--spec`, 77 % of drafts
   accepted). Two prompts of 48 tokens on the wrong CPU: enough to say it works, not how much it gains.
 
+### The weights, by type (read from the GGUF headers, 2026-12-14)
+
+No run is needed for this: the tensor table is in the file. Share of the 23 GiB in the first file:
+Q5_K 38 %, Q4_K 29 %, Q6_K 23 %, Q8_0 7.5 %, the rest (IQ4_NL token embedding, F32, BF16) 2 %.
+The second file is one tensor, `per_layer_token_embd.weight` (128 x 160,003,584, IQ4_NL): the engram table.
+
+The routed experts (256 per layer, 8 used per token, 41 layers):
+
+| Layers | gate, up (2048 x 512 each) | down (512 x 2048) |
+|---|---|---|
+| 0 to 15 | Q4_K | Q5_K |
+| 16 to 23 | Q4_K | Q6_K |
+| 24 to 39 | Q5_K | Q6_K |
+| 40 | Q5_K | Q5_K |
+
+Everything else that is multiplied is Q8_0 in all layers but one (one layer of each is Q5_K), except
+`output.weight`, which is Q6_K.
+
+**Weights read per token, an estimate from the shapes**: every 2-D weight matrix counted once per token, 8 of
+256 experts, without the embedding lookups, the engram layer and the MTP head. It comes to 3.35B, which
+agrees with the "A3B" in the name. It counts weights, not time, and assumes the graph multiplies each
+matrix in full once per token; `src/models/qwen4exp.cpp` was not read for it.
+
+| By type | Share | | By tensor | Share |
+|---|---|---|---|---|
+| Q8_0 | 52 % | | `attn_qkv_gate` (2048 x 12288, 30 layers, Q8_0) | 22.5 % |
+| Q6_K | 21 % | | `output.weight` (2048 x 248320, Q6_K) | 15.2 % |
+| Q5_K | 14 % | | routed experts: gate, up, down | 30.8 % (Q4_K 12.0, Q5_K 12.8, Q6_K 6.0) |
+| Q4_K | 12 % | | `ssm_out` (30 layers, Q8_0) | 7.5 % |
+| F32 | 0.6 % | | the four `hc_*` matrices | 10.3 % |
+| | | | `attn_q`, `attn_output`, `attn_k`, `attn_v` (11 layers) | 8.9 % |
+| | | | shared expert | 3.8 % |
+
+So by weight count the routed experts are under a third of a token, Q4_K is an eighth, and more than half
+is Q8_0. The profile (G1.5) has to say what that is in time: a Q8_0 dot product costs less per weight than
+a K-quant one.
+
 ### Not done, not measured
 
 - Nothing has run on noir. No speed for this model on a CPU without AVX2 exists, here or published.
 - No kernel has been written. `mainline/kernels/` and `mainline/patches/` do not exist yet.
-- Speculation (`--spec`) has had one tiny check and no measurement (see above).
+- Speculation (`--spec`) has had two tiny checks and no measurement (see above; the second, with
+  `--spec-depth 1` on cosmo, gave 11.3 tok/s plain and 15.3 with it, 86 % of drafts accepted).
+- The image is not on Docker Hub and the service is not started on noir (2026-12-14).
 - `docs/qwen4.md` is a short how-to; `README.md` is still upstream's and does not mention this model.
 
 ## Goals, in order
@@ -106,18 +147,24 @@ podman run --rm -v /main/scratch/ai/llm/models/gguf:/models:ro \
   --plain --spec --thread-sweep 5,8,10,20
 ```
 
-Stop the serving container first, or the two share the cores. Record:
+Stop the serving container first, or the two share the cores. If it stays up, nothing may be using it: the
+report's "At the start" line gives the load average. These runs need no root: an unprivileged account with
+rootless podman does. Record:
 
 1. Decode and prompt tok/s at 5, 8, 10 and 20 threads. `serve` picks 10 because openset-llm issue #198
    measured a 28x collapse at two threads per core on a Zen 2; whether Ivy Bridge behaves the same is unknown.
-2. `--spec` against plain, and draft depths 1, 2, 3 (`--spec-depth N`).
-3. Memory mapping: the default `mmap` against `-- --no-mmap`, and transparent huge pages on and off. About
-   3B parameters are read per token from 24.7 GB of weights, so TLB misses may matter. No code needed to find out.
-4. The tensor types in the file, from the server's load log (`llama_model_loader: - type ...`). `UD` builds
-   mix types; the kernels have to target the types that hold most of the weights, and that census has not
-   been taken.
-5. A `perf record` breakdown of one decode run by function: the expert matmuls (`GGML_OP_MUL_MAT_ID`), the
-   other matmuls (attention, shared expert, SSM), the engram lookup, sampling. This sets the order for G2.
+2. `--spec` against plain, and draft depths 1, 2, 3: `quick.sh --spec-depth 1,2,3` at the best thread count.
+3. Memory mapping: the default `mmap` against `quick.sh ... -- --no-mmap`. About 3B parameters are read per
+   token from 24.7 GB of weights, so TLB misses may matter. With huge pages `always`, as noir is set,
+   `--no-mmap` is "anonymous memory in huge pages" against "4 KiB pages of the file". Huge pages off needs
+   root and is worth asking for only if this shows a difference.
+4. ~~The tensor types in the file.~~ Done from the headers: "The weights, by type" above.
+5. A breakdown of one decode run by function: the Q8_0, Q6_K, Q5_K and Q4_K dot products, the expert matmul
+   (`GGML_OP_MUL_MAT_ID`) against the plain one, the engram lookup, sampling. This sets the order for G2.
+   The image's libraries keep their symbol tables. `perf` needs root on noir. Without root: a throwaway
+   image `FROM` the published one with a sampling profiler that runs inside the process (gperftools,
+   `LD_PRELOAD=libprofiler.so`), which needs nothing from the kernel. Not tried yet. If that fails, one
+   root command, `sysctl kernel.perf_event_paranoid=1`, lets `perf` run in a container.
 
 Write the numbers into `docs/qwen4.md` with date, commit and command, in the style of `docs/models.md`.
 
@@ -132,6 +179,11 @@ Where the work goes, in llama.cpp `v1.1.1`:
 | `ggml/src/ggml-cpu/ggml-cpu.c:1693` | `ggml_compute_forward_mul_mat_id`, the mixture-of-experts matmul, with a `_tiled` path at `:1830` |
 | `ggml/src/ggml-cpu/ggml-cpu.c:1341` | `ggml_compute_forward_mul_mat` |
 | `src/models/qwen4exp.cpp` | the model graph (1514 lines): experts, shared expert, SSM, engram, MTP |
+
+**The order below was written before the weights were counted and is open until G1.5.** By weight count
+Q8_0 is 52 % of a token and Q4_K 12 % ("The weights, by type"), so "a Q4_K kernel first" is unlikely to be
+right: the Q8_0 path through `ggml_compute_forward_mul_mat` (`attn_qkv_gate`, `ssm_out`) and the Q6_K
+`output.weight` are each larger than all Q4_K weights together.
 
 Planned, to be confirmed or dropped by G1's profile:
 
@@ -205,9 +257,11 @@ DRY_RUN=1 ./myscripts/publish     # what would be pushed. The real run is the ow
 ## Open questions
 
 1. Does two threads per core collapse on Ivy Bridge as it did on Zen 2 (G1.1)?
-2. Which tensor types hold the weights the expert path reads (G1.4)?
+2. ~~Which tensor types hold the weights the expert path reads (G1.4)?~~ Answered: Q4_K, Q5_K and Q6_K in
+   about equal parts by layer ("The weights, by type"). What is still open is their share of the time.
 3. Is the engram lookup a measurable share of a token? The table is 11.5 GB and read by hashed lookup; on
-   noir it sits on btrfs with `compress=zstd:3`, and the first read of each page comes from disk.
+   noir it sits on btrfs with `compress=zstd:3`, and the first read of each page comes from disk. By count
+   it is 24 rows of 128 values per token (3 n-gram sizes, 8 heads), so probably not once the pages are in memory.
 4. Is memory bandwidth or compute the limit at 10 threads? The 12 to 6 thread result in issue #198
    (a 4 % loss) says bandwidth on that machine; noir has four DDR3 channels.
 5. `--presence-penalty 1.5` is the model card's non-thinking default and `serve` sets it. It may hurt

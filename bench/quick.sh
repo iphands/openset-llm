@@ -11,11 +11,13 @@
 #   ./bench/quick.sh --ctx 16384  # with another context size (default: ./serve's own, 4096)
 #   ./bench/quick.sh --thread-sweep 5,8,10,20   # one more row per thread count, default settings otherwise
 #   ./bench/quick.sh --model qwen4-35b-a3b --model-file /path/to/...-00001-of-00002.gguf   # a copy you downloaded yourself
+#   ./bench/quick.sh --spec-depth 1,2,3         # one ./serve --spec row per draft depth (instead of the one --spec row)
+#   ./bench/quick.sh --plain -- --no-mmap       # everything after -- goes to llama-server in every row (./serve -- ...)
 #
 # It starts its own server on a spare port, so stop a running ./serve first on an 8 GB machine (two do not fit).
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-PORT=8191; NP=6; NTOK=128; PLAIN=0; SPECARM=0; THREADS=; MODEL=; CTX=; SWEEP=; MODEL_FILE=${OPENSET_LLM_MODEL_FILE:-}
+PORT=8191; NP=6; NTOK=128; PLAIN=0; SPECARM=0; THREADS=; MODEL=; CTX=; SWEEP=; DEPTHS=; PASS=(); MODEL_FILE=${OPENSET_LLM_MODEL_FILE:-}
 MODEL=${OPENSET_LLM_MODEL:-}
 while [ $# -gt 0 ]; do case $1 in
   --prompts|--tokens|--port|--threads|--ctx)
@@ -30,7 +32,14 @@ while [ $# -gt 0 ]; do case $1 in
     case ${2:-} in ''|*[!0-9,]*|,*|*,|*,,*) echo "--thread-sweep takes thread counts separated by commas, such as 5,8,10 (got: ${2:-nothing})" >&2; exit 2 ;; esac
     for n in ${2//,/ }; do [ -n "${n//0/}" ] || { echo "--thread-sweep takes positive thread counts (got: $2)" >&2; exit 2; }; done
     SWEEP=${2//,/ }; shift ;;
-  -h|--help) sed -n 2,15p "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  --spec-depth)
+    case ${2:-} in ''|*[!0-9,]*|,*|*,|*,,*) echo "--spec-depth takes draft depths separated by commas, such as 1,2,3 (got: ${2:-nothing})" >&2; exit 2 ;; esac
+    for n in ${2//,/ }; do [ -n "${n//0/}" ] || { echo "--spec-depth takes positive draft depths (got: $2)" >&2; exit 2; }; done
+    DEPTHS=${2//,/ }; shift ;;
+  --) shift
+    [ $# -gt 0 ] || { echo "-- takes the llama-server flags to add to every row, such as -- --no-mmap" >&2; exit 2; }
+    PASS=("$@"); break ;;
+  -h|--help) sed -n 2,17p "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "unknown option: $1" >&2; exit 2 ;; esac; shift; done
 command -v python3 >/dev/null || { echo "python3 is needed" >&2; exit 1; }
 PREFIX=${OPENSET_LLM_HOME:-$HOME/.openset-llm}
@@ -52,8 +61,9 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 arm() {   # arm <label> <serve args...>: one server, NP prompts, one result line on stdout
-  local label=$1; shift
-  bash "$HERE/serve" --port "$PORT" --no-webui ${THREADS:+--threads "$THREADS"} ${MODEL:+--model "$MODEL"} ${MODEL_FILE:+--model-file "$MODEL_FILE"} ${CTX:+--ctx "$CTX"} "$@" >"$LOG" 2>&1 &
+  local label=$1$TAIL; shift
+  bash "$HERE/serve" --port "$PORT" --no-webui ${THREADS:+--threads "$THREADS"} ${MODEL:+--model "$MODEL"} ${MODEL_FILE:+--model-file "$MODEL_FILE"} ${CTX:+--ctx "$CTX"} "$@" \
+       ${PASS[@]+-- "${PASS[@]}"} >"$LOG" 2>&1 &
   PID=$!
   local ready=0
   for _ in $(seq 1 "$LOAD_S"); do
@@ -90,16 +100,26 @@ flags=" $(grep -m1 '^flags' /proc/cpuinfo | cut -d: -f2) "
 simd=; for f in avx f16c fma avx2 avx_vnni avx512f avx512bw avx512_vnni avx512vbmi; do case "$flags" in *" $f "*) simd="$simd $f" ;; esac; done
 cores=$(lscpu 2>/dev/null | awk -F: '/^Core\(s\) per socket/ {c=$2} /^Socket\(s\)/ {s=$2} END {if (c && s) print c * s}')
 ram=$(awk '/^MemTotal:/ {printf "%.1f", $2 / 1048576}' /proc/meminfo)
+# what the machine was set to and doing when the run started: all three move a CPU-bound number
+state="load average $(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || echo unknown)"
+gov=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || true)
+thp=$(sed -n 's/.*\[\(.*\)\].*/\1/p' /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null || true)
+state="$state, governor ${gov:-unknown}, transparent huge pages ${thp:-unknown}"
 commit=$(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || echo "${OPENSET_LLM_COMMIT:-no git checkout}")   # an image has no checkout: it names its commit
 echo "measuring: $NP prompts x $NTOK tokens per row (a few minutes)..." >&2
 # Keep arms in this shell: command substitution disables errexit and hides PID
 # from the EXIT trap, so a failed request could otherwise print a success report.
 SERVE="./serve${MODEL:+ --model $MODEL}${CTX:+ --ctx $CTX}"
+TAIL=; [ ${#PASS[@]} -eq 0 ] || TAIL=" -- ${PASS[*]}"   # shown at the end of every row's setting
 arm "$SERVE" > "$ROWS"
 if [ "$PLAIN" = 1 ]; then
   arm "$SERVE --no-spec" --no-spec >> "$ROWS"
 fi
-if [ "$SPECARM" = 1 ]; then
+if [ -n "$DEPTHS" ]; then
+  for n in $DEPTHS; do
+    arm "$SERVE --spec --spec-depth $n" --spec --spec-depth "$n" >> "$ROWS"
+  done
+elif [ "$SPECARM" = 1 ]; then
   arm "$SERVE --spec" --spec >> "$ROWS"
 fi
 for n in $SWEEP; do   # the last --threads on serve's command line wins
@@ -113,6 +133,7 @@ cat <<OUT
 - CPU: $cpu, ${cores:-?} cores / $(nproc) threads${THREADS:+ (run with --threads $THREADS)}
 - SIMD:${simd:- none of avx / avx2 / avx512}
 - RAM: $ram GiB, $(uname -sr)
+- At the start: $state
 
 | setting | decode tok/s, median [min–max] | prompt tok/s, median | server mode |
 |---|---|---|---|
