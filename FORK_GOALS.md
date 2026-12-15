@@ -63,7 +63,8 @@ checked against these on 2026-12-14 and match.
 | `mainline/apply.sh` | applies `mainline/kernels/*` and `mainline/patches/0*.patch` to the llama.cpp checkout. **Both are empty today**: the engine is llama.cpp exactly as released |
 | `serve` | `--model qwen4-35b-a3b`: one thread per physical core, 16k context, the model card's sampling, speculation only with `--spec`; `--model-file` / `OPENSET_LLM_MODEL_FILE` for a copy you downloaded yourself; the ternary models' switches are refused |
 | `bench/quick.sh` | the new model, `--model-file`, `--thread-sweep 5,8,10,20`, `--spec-depth 1,2,3` (one `--spec` row per draft depth), `-- <llama-server flags>` for every row; the report names the load average, governor and huge-page setting |
-| `bench/profile.sh` | time per function for a decode run, sampled inside the server process (gperftools): no root, no `perf`. `myscripts/Dockerfile.profile` puts it and the profiler on top of the published image |
+| `bench/profile.sh` | time per function for one phase (`--phase decode` or `prefill`), sampled inside the server process (gperftools): no root, no `perf`. `myscripts/Dockerfile.profile` puts it and the profiler on top of the published image |
+| `bench/ivb/` | kernel experiments with their benchmarks, built with the engine's flags: `q8_0-panel*` (tried, not used: G2). Each measures a plain read of memory, llama.cpp's own routine and the kernel, and checks the kernel bit for bit |
 | `myscripts/` | `Dockerfile`, `build`, `run`, `publish` (below) |
 | `tests/test_qwen4_model.py` | 22 tests for all of the above, without a network or a compiler |
 
@@ -125,86 +126,69 @@ So by weight count the routed experts are under a third of a token, Q4_K is an e
 is Q8_0. The profile (G1.5) has to say what that is in time: a Q8_0 dot product costs less per weight than
 a K-quant one.
 
+### Measured on noir (2026-12-14)
+
+The image `qwen4-e91e8ad` is on Docker Hub and the owner runs it on noir. G1 is done: the numbers are in
+[docs/qwen4.md, Speed on noir](docs/qwen4.md#speed-on-noir). In short:
+
+- Plain decoding: 8.23 tok/s at 10 threads (8.10 to 8.55 over five runs; noir's other services make about 5 %
+  the smallest difference these runs can show). Prompt reading: 23 to 27 tok/s.
+- That is close to the memory system's limit. noir reads 38 GB/s with all cores (12 DDR3 modules on 4
+  channels); a token reads about 3.1 GB of weights, so about 82 ms against the 117 to 122 ms a token takes.
+- `--spec`: 18 to 27 % faster at the median (depths 1 to 3), with some prompts slower than plain decoding.
+- The experiments ran as the unprivileged user `helper` in rootless podman (no root, no `perf`).
+
 ### Not done, not measured
 
-- Nothing has run on noir. No speed for this model on a CPU without AVX2 exists, here or published.
-- No kernel has been written. `mainline/kernels/` and `mainline/patches/` do not exist yet.
-- Speculation (`--spec`) has had two tiny checks and no measurement (see above; the second, with
-  `--spec-depth 1` on cosmo, gave 11.3 tok/s plain and 15.3 with it, 86 % of drafts accepted).
-- The image is not on Docker Hub and the service is not started on noir (2026-12-14).
-- `docs/qwen4.md` is a short how-to; `README.md` is still upstream's and does not mention this model.
+- `README.md` is still upstream's and does not mention this model.
 
 ## Goals, in order
 
 Each step is kept only if it is faster **on noir**, on the same prompts, than the step before. Speed on
 cosmo decides nothing. Correctness can be checked on cosmo (below).
 
-### G1. Baseline and profile on noir
+### G1. Baseline and profile on noir: done
 
-Needs the image published and the container in the `containers` repository running. Then, on noir:
+Done on 2026-12-14; the tables are in [docs/qwen4.md](docs/qwen4.md#speed-on-noir), the raw logs were not kept in
+the repository. What each item found:
 
-```sh
-podman run --rm -v /main/scratch/ai/llm/models/gguf:/models:ro \
-  --entrypoint /opt/openset-llm/app/bench/quick.sh docker.io/iphands/openset-llm:qwen4 \
-  --plain --spec --thread-sweep 5,8,10,20
-```
+1. Threads: 10 (one per core, `serve`'s default) is the best. 8, 12 and 16 are within the noise; 20 (two per
+   core) is about 20 % slower, not the 28x collapse issue #198 saw on a Zen 2. 5 threads give about 80 % of 10.
+2. Speculation: depth 1 9.89, depth 2 9.71, depth 3 10.49 against 8.23 plain. Depth 2 is held back by a
+   llama.cpp quirk (G3).
+3. Memory mapping: none. `--load-mode none` (this llama.cpp's spelling of `--no-mmap`) gives 8.17 against 8.18.
+   Huge pages were left `always`; with no difference here there is no reason to ask for root to turn them off.
+4. Tensor types: "The weights, by type" above.
+5. Where the time goes (`bench/profile.sh --phase decode`, 10 threads): `ggml_vec_dot_q8_0_q8_0` 35 %, threads
+   waiting between operations 14 %, `q6_K` 12 %, `q5_K` 7.5 %, `q4_K` 6.8 %, the rest about 16 % (17 % of the
+   samples were the prompts being read). Against the bytes each reads, the Q8_0 and Q6_K dot products already run
+   at about memory speed; Q5_K and Q4_K at about 70 to 75 % of it.
 
-Stop the serving container first, or the two share the cores. If it stays up, nothing may be using it: the
-report's "At the start" line gives the load average. These runs need no root: an unprivileged account with
-rootless podman does. Record:
+Also measured: pinning threads one per core (`OMP_PLACES=cores OMP_PROC_BIND=close`) and spinning waiters
+(`OMP_WAIT_POLICY=active`) change nothing measurable. The waiting is not the scheduler's doing.
 
-1. Decode and prompt tok/s at 5, 8, 10 and 20 threads. `serve` picks 10 because openset-llm issue #198
-   measured a 28x collapse at two threads per core on a Zen 2; whether Ivy Bridge behaves the same is unknown.
-2. `--spec` against plain, and draft depths 1, 2, 3: `quick.sh --spec-depth 1,2,3` at the best thread count.
-3. Memory mapping: the default `mmap` against `quick.sh ... -- --no-mmap`. About 3B parameters are read per
-   token from 24.7 GB of weights, so TLB misses may matter. With huge pages `always`, as noir is set,
-   `--no-mmap` is "anonymous memory in huge pages" against "4 KiB pages of the file". Huge pages off needs
-   root and is worth asking for only if this shows a difference.
-4. ~~The tensor types in the file.~~ Done from the headers: "The weights, by type" above.
-5. A breakdown of one decode run by function: the Q8_0, Q6_K, Q5_K and Q4_K dot products, the expert matmul
-   (`GGML_OP_MUL_MAT_ID`) against the plain one, the engram lookup, sampling. This sets the order for G2.
-   The image's libraries keep their symbol tables. `perf` needs root on noir, so `bench/profile.sh` samples
-   from inside the process instead (gperftools, `LD_PRELOAD`), which needs nothing from the kernel:
+### G2. Kernels for Ivy Bridge (plain decoding)
 
-   ```sh
-   podman build -f myscripts/Dockerfile.profile --build-arg BASE=docker.io/iphands/openset-llm:qwen4-<commit> \
-          -t openset-llm-profile bench
-   podman run --rm -v /main/scratch/ai/llm/models/gguf:/models:ro -v "$PWD/out:/out" openset-llm-profile --out /out
-   ```
+What G1 found decides this: **plain decoding is within about a third of the memory system's limit, and the
+largest dot products already read at that limit.** A faster single-token dot product cannot win much. On noir
+with 10 threads, llama.cpp's own Q8_0 routine reads 36.4 GB/s from memory against 38.3 GB/s for a plain read
+of the same bytes (`bench/ivb/q8_0-panel-bench.c bench 10 1024`).
 
-   Tried on cosmo with only noir's CPU variants in the container (2026-12-14, 2 prompts x 64 tokens,
-   16 threads, 11.4 tok/s, 13,498 samples). **Not noir, and a short run**; it shows the method works and
-   what the names look like: llamafile's Q8_0 matmul (`tinyBLAS_Q0_AVX::gemm`) 23 %, `ggml_vec_dot_q8_0_q8_0`
-   18 %, threads waiting in libgomp 14 %, the tiled expert path (`tiled_run_microtile`) 12 %,
-   `ggml_vec_dot_q6_K_q8_K` 7 %, `q5_K` 4 %, `q4_K` 3 %, `ggml_vec_dot_bf16` 2.5 %.
+Kernels tried:
 
-Write the numbers into `docs/qwen4.md` with date, commit and command, in the style of `docs/models.md`.
+| Kernel | On noir | Kept |
+|---|---|---|
+| Q8_0 row panel, 1 to 8 rows per pass over one activation column (`bench/ivb/q8_0-panel.h`), bit-identical to llama.cpp's routine | one core, weights in cache: up to +24 %. 10 threads from memory: 10 to 25 % **slower** than llama.cpp's routine (a panel reads several streams in one 4 KiB page and the hardware prefetcher follows one; software prefetch wins part of it back) | no: kept in `bench/ivb/` as the measurement |
 
-### G2. Kernels for Ivy Bridge
+What is left for plain decoding, by size, none of it a kernel of the kind planned here:
 
-Where the work goes, in llama.cpp `v1.1.1`:
+1. Threads waiting between operations, 14 % of the samples. Not scheduling (pinning and spinning change
+   nothing). A token runs several hundred small operations, each ending in a barrier; fewer, larger
+   operations is graph-level work in llama.cpp (`src/models/qwen4exp.cpp`), not a dot product.
+2. The Q4_K and Q5_K expert dot products, at 70 to 75 % of memory speed: at most about 4 % of a token.
+3. The rest (`hc_post`, `memcpy`, the F32 router, BF16 matrices, sampling): about 16 %, in many pieces.
 
-| File | What is there |
-|---|---|
-| `ggml/src/ggml-cpu/arch/x86/quants.c:2120` | `ggml_vec_dot_q4_K_q8_K`. Its `#elif defined __AVX__` branch (line 2204) is what noir runs today: one row against one quantized activation per call |
-| same file, `:2298`, `:2508`, `:1390` | the Q5_K, Q6_K and Q8_0 dot products, for whichever types G1.4 finds |
-| `ggml/src/ggml-cpu/ggml-cpu.c:1693` | `ggml_compute_forward_mul_mat_id`, the mixture-of-experts matmul, with a `_tiled` path at `:1830` |
-| `ggml/src/ggml-cpu/ggml-cpu.c:1341` | `ggml_compute_forward_mul_mat` |
-| `src/models/qwen4exp.cpp` | the model graph (1514 lines): experts, shared expert, SSM, engram, MTP |
-
-**The order below was written before the weights were counted and is open until G1.5.** By weight count
-Q8_0 is 53 % of a token and Q4_K 12 % ("The weights, by type"), so "a Q4_K kernel first" is unlikely to be
-right: the Q8_0 path through `ggml_compute_forward_mul_mat` (`attn_qkv_gate`, `ssm_out`) and the Q6_K
-`output.weight` are each larger than all Q4_K weights together.
-
-Planned, to be confirmed or dropped by G1's profile:
-
-1. A Q4_K row-panel kernel in 128-bit VEX code: several rows per pass against one quantized activation
-   column, `pmaddubsw` + `pmaddwd` into exact int32 block sums, a float flush with separate multiply and
-   add. Same idea as `kernels/ptq1-avx2.inc`'s panels, for a different weight format and half the width.
-2. The expert path: quantize a token's activation once and share it across the routed experts and all
-   threads; hand out (expert, row panel) chunks to the threads; prefetch the next expert's rows.
-3. The same for the next weight type by share of time, if one shows up in the profile.
+So the speed is in G3: reading the weights once for several tokens.
 
 Rules for every kernel:
 
@@ -268,13 +252,14 @@ DRY_RUN=1 ./myscripts/publish     # what would be pushed. The real run is the ow
 
 ## Open questions
 
-1. Does two threads per core collapse on Ivy Bridge as it did on Zen 2 (G1.1)?
-2. ~~Which tensor types hold the weights the expert path reads (G1.4)?~~ Answered: Q4_K, Q5_K and Q6_K in
-   about equal parts by block ("The weights, by type"). What is still open is their share of the time.
-3. Is the engram lookup a measurable share of a token? The table is 11.5 GB and read by hashed lookup; on
-   noir it sits on btrfs with `compress=zstd:3`, and the first read of each page comes from disk. By count
-   it is 24 rows of 128 values per token (3 n-gram sizes, 8 heads), so probably not once the pages are in memory.
-4. Is memory bandwidth or compute the limit at 10 threads? The 12 to 6 thread result in issue #198
-   (a 4 % loss) says bandwidth on that machine; noir has four DDR3 channels.
+1. ~~Does two threads per core collapse on Ivy Bridge as it did on Zen 2 (G1.1)?~~ No: 20 threads are about
+   20 % slower than 10, not 28x.
+2. ~~Which tensor types hold the weights the expert path reads (G1.4)?~~ Q4_K, Q5_K and Q6_K in about equal
+   parts by block ("The weights, by type"); together 26 % of decode samples (G1.5).
+3. ~~Is the engram lookup a measurable share of a token?~~ No function of it shows in the decode profile.
+   llama.cpp `v1.1.1` reads its rows from the file on demand (`--lazy-mode auto`: tensors over 4 GiB) instead
+   of keeping the 11.5 GB table in memory; on noir the file is in the page cache.
+4. ~~Is memory bandwidth or compute the limit at 10 threads?~~ Memory, for the largest part: Q8_0 and Q6_K
+   read at about memory speed (G1.5, G2). Five threads give about 80 % of ten.
 5. `--presence-penalty 1.5` is the model card's non-thinking default and `serve` sets it. It may hurt
    code generation; a request can override it. Decide after using it.

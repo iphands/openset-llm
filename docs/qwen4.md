@@ -8,7 +8,8 @@ from every other model on [models.md](models.md):
   The pinned PrismML fork cannot load this model: it has no `qwen4exp` architecture.
 - It was added for one machine, a Xeon E5-2690 v2 (AVX and F16C, no AVX2). What is planned for that CPU,
   and what exists today, is in [FORK_GOALS.md](../FORK_GOALS.md).
-- **No speed has been measured yet**, on any CPU. The numbers on the other pages do not apply to it.
+- It has been measured on that machine only: [Speed on noir](#speed-on-noir). The numbers on the other
+  pages do not apply to it.
 
 ## Install and run
 
@@ -43,14 +44,87 @@ checks both. The weights are Apache 2.0 and are not redistributed here.
 | Threads | one per physical core | `--threads N` |
 | Context | 16,384 tokens | `--ctx N` |
 | Thinking | off, with the model card's sampling for it (temperature 0.7, top-p 0.8, top-k 20, presence penalty 1.5) | `--think` (temperature 1.0, top-p 0.95, top-k 20) |
-| Speculative decoding with the model's own MTP head | off: not measured on a CPU yet | `--spec` (drafts 2 tokens ahead; `--spec-depth N`) |
+| Speculative decoding with the model's own MTP head | off: on noir it is 18–27 % faster at the median, and slower than plain decoding on some prompts ([Speed on noir](#speed-on-noir)) | `--spec` (drafts 2 tokens ahead; `--spec-depth N`) |
 | Several requests at once | one | `--multi N`: llama-server's own slots, `--ctx` each |
 
 A request that sets its own sampling values wins over these defaults. `--kv8`, `--kv6`, `--kv5`,
 `--fl128`, `--spec-adapt` and `--no-x1` belong to the ternary models' engine and are refused. Agent-loop
 resume is not in this engine; llama.cpp's own prompt cache is.
 
-The memory floor `install.sh` enforces, 32 GB, comes from the file sizes and has not been measured.
+The memory floor `install.sh` enforces, 32 GB, comes from the file sizes. Measured on noir, the server holds
+25.0 GB after its first reply (24.2 GB of it the first file's pages, 0.8 GB its own memory, 16k context). The
+11.5 GB second file is not held at all: llama.cpp reads the rows a token needs from it on demand
+(`--lazy-mode`, on by default for tensors over 4 GiB).
+
+## Speed on noir
+
+noir: one Xeon E5-2690 v2 (Ivy Bridge-EP, 10 cores / 20 threads, AVX and F16C, no AVX2 or FMA), 188 GB of DDR3
+in 12 modules on 4 channels, Debian 13, CPU governor `ondemand`, transparent huge pages `always`. The image
+`iphands/openset-llm:qwen4-e91e8ad` (llama.cpp `v1.1.1` as released, the `ivybridge` CPU variant), run by an
+unprivileged user in rootless podman, the model files in the page cache, nothing else of ours running.
+Measured on 2026-12-14 with `bench/quick.sh` (6 prompts x 128 tokens, greedy) unless a table says otherwise.
+Decode tokens per second, median [min–max over the prompts].
+
+noir runs other services (a radio recorder, a time-series database, a VM), about half a core between them and
+varying. Five runs of the same default setting during the session gave medians from 8.10 to 8.55, so two
+settings closer than about 5 % are not told apart here.
+
+**Threads.** One per core is the best; two per core loses about 20 %:
+
+| `--threads` | decode | prompt tok/s |
+|---|---|---|
+| 5 | 6.79 [6.47–7.07] | 14.0 |
+| 8 | 8.30 [7.97–8.69] | 24.6 |
+| **10 (default: one per core)** | **8.23** (8.10 to 8.55 in five runs) | 23–27 |
+| 12 | 8.33 [8.06–8.55] | 22.3 |
+| 16 | 8.23 [7.99–8.49] | 25.6 |
+| 20 (two per core) | 6.64 [5.49–7.12] | 25.2 |
+
+Five cores reach about 80 % of ten. The flat top from 8 to 16 threads is the memory system's limit: noir reads 38 GB/s
+with all cores (`bench/ivb/q8_0-panel-bench.c`, a plain read), and a token reads about 3.1 GB of weights.
+
+**Speculative decoding** with the model's own draft head (`--spec`), against plain decoding in the same run:
+
+| | decode | drafts accepted |
+|---|---|---|
+| plain | 8.23 [7.90–8.49] | – |
+| `--spec --spec-depth 1` | 9.89 [9.27–10.02] | 87 % |
+| `--spec --spec-depth 2` (`--spec` alone) | 9.71 [7.97–10.67] | 78 % |
+| `--spec --spec-depth 3` | 10.49 [7.78–11.66] | 72 % |
+
+18 to 27 % faster at the median. At depths 2 and 3 the slowest prompt is slower than plain decoding; at depth 1
+none is. Depth 2 is slower than its acceptance predicts, because llama.cpp reads the Q8_0 weights twice for a
+batch of 3 tokens (below). On cosmo with noir's CPU variant, speculation (depth 2 or 3) gave the same greedy
+reply as plain decoding for 13 of 24 prompts: it changes replies more often in this engine than in the
+ternary models' (17–19 of 24, [models.md](models.md)).
+
+**What a step costs by its number of tokens** (`llama-bench -t 10 -p 1,2,3,4,5,6,8 -n 0 -r 5`): a speculative
+verify step at depth N is a batch of N + 1 tokens.
+
+| tokens in the batch | 1 | 2 | 3 | 4 | 5 | 6 | 8 |
+|---|---|---|---|---|---|---|---|
+| tok/s | 7.83 | 13.07 | 14.58 | 17.91 | 18.33 | 18.06 | 19.58 |
+| ms per step | 128 | 153 | 206 | 223 | 273 | 332 | 409 |
+
+**Settings that make no difference** (each within the run-to-run spread above): no memory mapping
+(`-- --load-mode none`: 8.17), threads pinned one per core (`OMP_PLACES=cores OMP_PROC_BIND=close`: 8.15),
+waiting threads spinning (`OMP_WAIT_POLICY=active`: 8.39), both (8.59).
+
+**Where a token's time goes** (`bench/profile.sh`, decoding, 10 threads; 17 % of the samples are reading the
+prompts and are left out of the reading below):
+
+| | share of samples | weight bytes per token | reads at |
+|---|---|---|---|
+| `ggml_vec_dot_q8_0_q8_0` | 35.2 % | 1.86 GB | about memory speed |
+| threads waiting between operations | 14.2 % | | |
+| `ggml_vec_dot_q6_K_q8_K` | 12.0 % | 0.58 GB | about memory speed |
+| `ggml_vec_dot_q5_K_q8_K` | 7.5 % | 0.28 GB | about 75 % of it |
+| `ggml_vec_dot_q4_K_q8_K` | 6.8 % | 0.23 GB | about 70 % of it |
+| everything else | 16 % | | |
+
+So plain decoding is close to what the memory system allows: about 117 ms a token against about 82 ms to read
+3.1 GB at 38 GB/s. No faster dot product for a single token can win much (FORK_GOALS.md, "Kernels tried"). What
+can is reading the weights once for several tokens: speculation.
 
 ## Container image
 

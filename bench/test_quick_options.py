@@ -119,16 +119,16 @@ class QuickRowsTest(unittest.TestCase):
             return result, starts
 
     def test_one_spec_row_per_depth_and_the_extra_flags_in_every_row(self):
-        result, starts = self.run_quick("--spec-depth", "1,3", "--", "--no-mmap", "--mlock")
+        result, starts = self.run_quick("--spec-depth", "1,3", "--", "--load-mode", "none")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(starts), 3, starts)                       # the default row, then one per depth
         for line in starts:
-            self.assertTrue(line.endswith(" -- --no-mmap --mlock"), line)
+            self.assertTrue(line.endswith(" -- --load-mode none"), line)
         self.assertNotIn("--spec", starts[0])
         self.assertIn(" --spec --spec-depth 1 -- ", starts[1])
         self.assertIn(" --spec --spec-depth 3 -- ", starts[2])
-        self.assertIn("| ./serve -- --no-mmap --mlock | 10.00 [10.00–10.00] | 50.0 | a stand-in |", result.stdout)
-        self.assertIn("| ./serve --spec --spec-depth 3 -- --no-mmap --mlock |", result.stdout)
+        self.assertIn("| ./serve -- --load-mode none | 10.00 [10.00–10.00] | 50.0 | a stand-in |", result.stdout)
+        self.assertIn("| ./serve --spec --spec-depth 3 -- --load-mode none |", result.stdout)
         self.assertRegex(result.stdout, r"- At the start: load average \S+ \S+ \S+, governor \S+, transparent huge pages \S+")
 
     def test_spec_alone_is_one_row_at_serves_own_depth_and_nothing_is_added_without_the_separator(self):

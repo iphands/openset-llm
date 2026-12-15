@@ -12,7 +12,7 @@
 #   ./bench/quick.sh --thread-sweep 5,8,10,20   # one more row per thread count, default settings otherwise
 #   ./bench/quick.sh --model qwen4-35b-a3b --model-file /path/to/...-00001-of-00002.gguf   # a copy you downloaded yourself
 #   ./bench/quick.sh --spec-depth 1,2,3         # one ./serve --spec row per draft depth (instead of the one --spec row)
-#   ./bench/quick.sh --plain -- --no-mmap       # everything after -- goes to llama-server in every row (./serve -- ...)
+#   ./bench/quick.sh -- --load-mode none        # everything after -- goes to llama-server in every row (./serve -- ...)
 #
 # It starts its own server on a spare port, so stop a running ./serve first on an 8 GB machine (two do not fit).
 set -euo pipefail
@@ -37,7 +37,7 @@ while [ $# -gt 0 ]; do case $1 in
     for n in ${2//,/ }; do [ -n "${n//0/}" ] || { echo "--spec-depth takes positive draft depths (got: $2)" >&2; exit 2; }; done
     DEPTHS=${2//,/ }; shift ;;
   --) shift
-    [ $# -gt 0 ] || { echo "-- takes the llama-server flags to add to every row, such as -- --no-mmap" >&2; exit 2; }
+    [ $# -gt 0 ] || { echo "-- takes the llama-server flags to add to every row, such as -- --load-mode none" >&2; exit 2; }
     PASS=("$@"); break ;;
   -h|--help) sed -n 2,17p "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "unknown option: $1" >&2; exit 2 ;; esac; shift; done
