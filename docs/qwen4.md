@@ -178,6 +178,10 @@ prompts and the machine's load differ; read it as about +30 to +55 % depending o
 Those runs decode greedily. With thinking at xhigh and temperature 0.6 (a setting `serve` used briefly; `bench/ab.sh
 SAMPLING=server`, the image of `8c7020a`, the 4 shortest prompts x 128 tokens, A B B A, seed 42): `--no-spec` 9.00,
 speculation **12.61 tok/s**, every prompt +29 to +64 %, median +41 %, 78 % of drafts accepted.
+With `serve`'s defaults since `5d796a9` (thinking at xhigh, the card's temperature 1.0; same method, the image of
+`5d796a9`): `--no-spec` 8.81, speculation **12.46 tok/s**, every prompt +28 to +69 %, median +40 %, 75 % of drafts
+accepted. The GGUF revision `install.sh` pins (`3260a77`, 2026-12-09) has unsloth's "Official Qwen4 MTP update" of
+2026-12-07, the draft-module update the card announces.
 
 ## Container image
 
