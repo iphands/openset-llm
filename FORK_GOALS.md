@@ -60,11 +60,12 @@ checked against these on 2026-12-14 and match.
 | | |
 |---|---|
 | `install.sh` | model id `qwen4-35b-a3b`; a second engine base, mainline llama.cpp `v1.1.1` (`1579b02`), built into `bin-mainline/`; `--engine-only`; a CPU check that names llama.cpp's kernels for this model |
-| `mainline/apply.sh` | applies `mainline/kernels/*` and `mainline/patches/0*.patch` to the llama.cpp checkout. **Both are empty today**: the engine is llama.cpp exactly as released |
+| `mainline/apply.sh` | applies `mainline/kernels/*` and `mainline/patches/0*.patch` to the llama.cpp checkout |
+| `mainline/patches/0001` + `kernels/ivb-q8_0-cols.h` | Q8_0 matmuls of 2 to 4 tokens (a speculative verify step) in one pass over each weight row, on CPUs with AVX and no AVX2; `GGML_IVB=0` turns it off (G3) |
 | `serve` | `--model qwen4-35b-a3b`: one thread per physical core, 16k context, the model card's sampling, speculation only with `--spec`; `--model-file` / `OPENSET_LLM_MODEL_FILE` for a copy you downloaded yourself; the ternary models' switches are refused |
 | `bench/quick.sh` | the new model, `--model-file`, `--thread-sweep 5,8,10,20`, `--spec-depth 1,2,3` (one `--spec` row per draft depth), `-- <llama-server flags>` for every row; the report names the load average, governor and huge-page setting |
 | `bench/profile.sh` | time per function for one phase (`--phase decode` or `prefill`), sampled inside the server process (gperftools): no root, no `perf`. `myscripts/Dockerfile.profile` puts it and the profiler on top of the published image |
-| `bench/ivb/` | kernel experiments with their benchmarks, built with the engine's flags: `q8_0-panel*` (tried, not used: G2). Each measures a plain read of memory, llama.cpp's own routine and the kernel, and checks the kernel bit for bit |
+| `bench/ivb/` | kernel experiments with their benchmarks, built with the engine's flags: `q8_0-panel*` (tried, not used: G2), `q8_0-cols-bench.cpp` and `q6_K-cols-bench.cpp` (G3). Each measures a plain read of memory, llama.cpp's own routine and the kernel, and checks the kernel bit for bit |
 | `myscripts/` | `Dockerfile`, `build`, `run`, `publish` (below) |
 | `tests/test_qwen4_model.py` | 22 tests for all of the above, without a network or a compiler |
 
@@ -205,11 +206,27 @@ Rules for every kernel:
 
 ### G3. Speculation on a CPU
 
-The file has its MTP head built in, and llama.cpp drives it with `--spec-type draft-mtp`. unsloth measured
-1.5x on a GPU with 3 draft tokens (acceptance 0.85 / 0.68 / 0.54 for draft 1 / 2 / 3). On a CPU a verify
-batch costs more, and routed experts differ per token, so a batch shares less work than in a dense model.
-If G1.2 shows a gain, add kernel tiles for 2 to 4 tokens per pass and make it the default; if not, leave it
-opt-in and say so.
+`--spec` is the one setting that beats the memory limit, because a verify step reads the weights once for several
+tokens: on noir, stock llama.cpp, plain 8.23 tok/s, depth 1 9.89, depth 2 9.71, depth 3 10.49 (G1.2). What a step
+costs by its number of tokens (`llama-bench -p 1,2,3,4,5,6,8 -n 0`, stock): 128, 153, **206**, 223, 273, 332 and
+409 ms. A step of 3 tokens costs much more than 2 and almost as much as 4: for 3 columns, llamafile's Q8_0 tile
+(`tinyBLAS_Q0_AVX`, 16 vector registers, no AVX2) reads the weights twice, a 4x2 tile for two columns and a 4x1 tile
+for the third. Q8_0 is 60 % of the bytes a token reads.
+
+Kernels for the verify step (each bit-identical per column to llama.cpp's single-token routine):
+
+| Kernel | On noir | Kept |
+|---|---|---|
+| Q8_0 columns: one weight row against 2 to 4 columns per pass (`mainline/kernels/ivb-q8_0-cols.h`, `patches/0001`) | from memory, 10 threads: 2/3/4 columns take 1.35/1.84/2.37x one column, llamafile's tile 2.03/3.54/3.49x (`bench/ivb/q8_0-cols-bench.cpp`). In the engine, same image, off then on, twice in opposite orders: depth 2 9.81/9.67 -> 10.58/10.97 tok/s (**+11 %**), depth 3 10.19/10.79 -> 11.74/10.86 (**+8 %**), depth 1 and plain decoding unchanged | yes |
+| Q6_K columns (`kernels/ivb-q6_K-cols.h`): the 6-bit unpacking and scales once per weight row instead of once per column, for the output head and the experts' Q6_K down projections | one cosmo core: 2/3/4 columns 1.33/2.28/2.56x one column against 1.90/2.75/3.59x. Not measured on noir yet | pending |
+
+Also seen: llamafile's tile gives different bits from the single-token routine (73 % of results in the benchmark), so
+with stock llama.cpp a verify step does not compute these matmuls as plain decoding does. Greedy replies with
+speculation equal plain decoding's on 13 of 24 prompts (cosmo, noir's CPU variant), with the Q8_0 kernel on or off.
+
+Next, from a profile of speculative decoding with the kernels on (`bench/profile.sh -- --spec --spec-depth 3`):
+the Q4_K and Q5_K expert matmuls in the same way, and the draft head, which runs the 0.42 GB output head once per
+drafted token. Make `--spec` the default only once no prompt is slower with it than without.
 
 ### G4. Agent loops (optional)
 
