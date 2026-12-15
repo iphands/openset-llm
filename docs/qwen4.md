@@ -175,6 +175,10 @@ The image of commit `426727a` as built for publishing, `serve` with no settings 
 +40 to +65 %, median +55 %, 77 % of drafts accepted. Gains on other runs of the session were +31 to +38 %: the
 prompts and the machine's load differ; read it as about +30 to +55 % depending on the text.
 
+Those runs decode greedily. With the coding defaults (thinking at xhigh, temperature 0.6; `bench/ab.sh
+SAMPLING=server`, the image of `8c7020a`, the 4 shortest prompts x 128 tokens, A B B A, seed 42): `--no-spec` 9.00,
+speculation **12.61 tok/s**, every prompt +29 to +64 %, median +41 %, 78 % of drafts accepted.
+
 ## Container image
 
 `myscripts/build` makes an image with the engine for every x86-64 CPU variant (the build happens inside
