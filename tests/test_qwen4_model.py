@@ -257,7 +257,10 @@ class ServeQwen4(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.prefix = Path(self.directory.name)
-        echo = "#!/usr/bin/env python3\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n"
+        # the stand-in server prints its arguments, and writes the fork's GGML_IVB* settings to $FIXTURE_ENV if set
+        echo = ("#!/usr/bin/env python3\nimport json, os, sys\nprint(json.dumps(sys.argv[1:]))\n"
+                "f = os.environ.get('FIXTURE_ENV')\n"
+                "f and json.dump({k: v for k, v in os.environ.items() if k.startswith('GGML_IVB')}, open(f, 'w'))\n")
         for folder in ("bin", "bin-mainline"):
             (self.prefix / folder).mkdir()
             command(self.prefix / folder / "llama-server", echo)
@@ -340,7 +343,7 @@ class ServeQwen4(unittest.TestCase):
         argv, notes = self.argv("--spec")
         self.assertEqual(self.value(argv, "--spec-type"), "draft-mtp")
         self.assertEqual(self.value(argv, "--spec-draft-n-max"), "2")
-        self.assertIn("speculation: on at depth 2, streams: 1", notes)
+        self.assertIn("speculation: on at depth 2, draft head over 65536 tokens, streams: 1", notes)
         # bench/quick.sh prints what stands between the status line's last "(" and ")": nothing in it may use brackets
         status = next(line for line in notes.splitlines() if line.startswith("serving on"))
         self.assertEqual(status.count("("), 1)
@@ -348,6 +351,20 @@ class ServeQwen4(unittest.TestCase):
         self.assertNotIn("--spec-type", self.argv("--spec", "--no-spec")[0])
         (self.mdir / "no-mtp").touch()                                    # installed with --no-mtp
         self.assertNotIn("--spec-type", self.argv("--spec")[0])
+
+    def test_speculation_drafts_over_the_token_list_unless_told_not_to(self):
+        env_file = self.prefix / "env.json"
+        self.argv("--spec", FIXTURE_ENV=str(env_file))
+        self.assertEqual(json.loads(env_file.read_text()),
+                         {"GGML_IVB_DRAFT_VOCAB": "65536", "GGML_IVB_DRAFT_IDS": str(ROOT / "data/x1-draft-ids.txt")})
+        self.argv(FIXTURE_ENV=str(env_file))                              # no speculation: no draft head
+        self.assertEqual(json.loads(env_file.read_text()), {})
+        argv, notes = self.argv("--spec", FIXTURE_ENV=str(env_file), GGML_IVB_DRAFT_VOCAB="0")
+        self.assertEqual(json.loads(env_file.read_text()), {"GGML_IVB_DRAFT_VOCAB": "0"})
+        self.assertIn("speculation: on at depth 2, streams: 1", notes)
+        argv, notes = self.argv("--spec", FIXTURE_ENV=str(env_file), GGML_IVB_DRAFT_VOCAB="32768")
+        self.assertEqual(json.loads(env_file.read_text())["GGML_IVB_DRAFT_VOCAB"], "32768")
+        self.assertIn("draft head over 32768 tokens", notes)
 
     def test_thinking_uses_the_model_cards_thinking_sampling(self):
         argv, notes = self.argv("--think")

@@ -153,6 +153,14 @@ if [ "$ENGINE" = mainline ]; then
   SPECNAME=off
   if [ "$SPEC" = 1 ] && [ "$SPEC_FORCE" = 1 ]; then
     args+=(--spec-type draft-mtp --spec-draft-n-max "${DEPTH:-2}"); SPECNAME="on at depth ${DEPTH:-2}"   # no brackets: bench/quick.sh cuts the status line at its last "("
+    # the draft head over the 65,536 most frequent tokens instead of all 248,320 (mainline/patches/0003): +5.6 % at
+    # depth 3 on noir, the same replies. GGML_IVB_DRAFT_VOCAB=0 drafts over the full vocabulary.
+    IDS=$HERE/data/x1-draft-ids.txt
+    [ -f "$IDS" ] || IDS=$PREFIX/x1-draft-ids.txt
+    if [ -f "$IDS" ] && [ "${GGML_IVB_DRAFT_VOCAB:-65536}" != 0 ]; then
+      export GGML_IVB_DRAFT_VOCAB=${GGML_IVB_DRAFT_VOCAB:-65536} GGML_IVB_DRAFT_IDS=${GGML_IVB_DRAFT_IDS:-$IDS}
+      SPECNAME="$SPECNAME, draft head over $GGML_IVB_DRAFT_VOCAB tokens"
+    fi
   fi
   export LD_LIBRARY_PATH="$BIN${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   SHOW=$HOST
