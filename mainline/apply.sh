@@ -9,8 +9,11 @@
 # 1. mainline/kernels/*          -> ggml/src/ggml-cpu/
 # 2. mainline/patches/0*.patch   in order
 #
-# Both are empty today: the engine is llama.cpp as released, and install.sh builds it for the CPU it runs on (or, with
-# --portable, every x86-64 variant, of which a CPU with AVX and F16C but no AVX2 gets "ivybridge").
+# What is there (FORK_GOALS.md has the measurements):
+#   kernels/ivb-q8_0-cols.h          Q8_0 weights against 2 to 4 token columns in one pass (a speculative verify step),
+#   patches/0001-ivb-q8_0-cols.patch for CPUs with AVX and no AVX2; GGML_IVB=0 turns it off at run time
+# install.sh builds the result for the CPU it runs on or, with --portable, for every x86-64 variant, of which a CPU with
+# AVX and F16C but no AVX2 gets "ivybridge".
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 src=${1:?usage: apply.sh <llama.cpp checkout>}

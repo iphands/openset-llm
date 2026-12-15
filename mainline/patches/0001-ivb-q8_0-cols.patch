@@ -1,0 +1,84 @@
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+index 56943f0..f97b4b9 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -51,6 +51,36 @@
+ #include "llamafile/sgemm.h"
+ #endif
+ 
++// openset-llm (mainline/patches/0001): Q8_0 weights against 2 to 4 token columns, one pass over each weight row, for
++// CPUs with AVX and no AVX2 (llama.cpp's "sandybridge" and "ivybridge" variants): mainline/kernels/ivb-q8_0-cols.h.
++// GGML_IVB=0 returns to llama.cpp's own path (llamafile's tile), for an A/B run from one build.
++#if defined(__AVX__) && !defined(__AVX2__)
++#include <stdatomic.h>
++#define IVB_FP16_TO_FP32(h) GGML_CPU_FP16_TO_FP32(h)
++#include "ivb-q8_0-cols.h"
++#define GGML_IVB_Q8_0_COLS 1
++
++static bool ggml_ivb_enabled(void) {
++    static atomic_int enabled = -1;   // read once; every thread that reads it first reads the same environment
++    int e = atomic_load_explicit(&enabled, memory_order_relaxed);
++    if (e < 0) {
++        const char * v = getenv("GGML_IVB");
++        e = !(v != NULL && atoi(v) == 0);
++        atomic_store_explicit(&enabled, e, memory_order_relaxed);
++    }
++    return e != 0;
++}
++
++// the matmuls the kernel takes: Q8_0 weights, F32 activations quantized to Q8_0 for it, 2 to 4 columns, no batch
++// dimensions. One column stays with llama.cpp's own routine (the kernel gives the same bits); more than 4 (reading a
++// prompt) stay with llamafile.
++static bool ggml_ivb_q8_0_cols(const struct ggml_tensor * src0, const struct ggml_tensor * src1) {
++    return src0->type == GGML_TYPE_Q8_0 && src1->type == GGML_TYPE_F32 &&
++           src1->ne[1] >= 2 && src1->ne[1] <= IVB_COLS_MAX && src1->ne[2] == 1 && src1->ne[3] == 1 &&
++           src0->ne[2] == 1 && src0->ne[3] == 1 && ggml_ivb_enabled();
++}
++#endif
++
+ #ifdef GGML_USE_CPU_RISCV64_SPACEMIT
+ #    include "spacemit/ime.h"
+ #endif
+@@ -1246,6 +1276,30 @@ static void ggml_compute_forward_mul_mat_one_chunk(
+ 
+     for (int64_t iir1 = ir1_start; iir1 < ir1_end; iir1 += blck_1) {
+         for (int64_t iir0 = ir0_start; iir0 < ir0_end_split; iir0 += blck_0_split) {
++#ifdef GGML_IVB_Q8_0_COLS
++            if (type == GGML_TYPE_Q8_0 && num_rows_per_vec_dot == 1 && !params->use_ref && ggml_ivb_q8_0_cols(src0, src1)) {
++                // src1 was quantized into wdata, one row_size per column; no batch dimensions (checked above)
++                const int64_t ir1_hi = MIN(iir1 + blck_1, ir1_end);
++                const int64_t ir0_hi = MIN(iir0 + blck_0, ir0_end);
++                for (int64_t c0 = iir1; c0 < ir1_hi; c0 += IVB_COLS_MAX) {
++                    const int nc = (int) MIN(IVB_COLS_MAX, ir1_hi - c0);
++                    const void * cols[IVB_COLS_MAX];
++                    float * dcol[IVB_COLS_MAX];
++                    for (int j = 0; j < nc; j++) {
++                        cols[j] = (const char *) wdata + (c0 + j) * row_size;
++                        dcol[j] = (float *) ((char *) dst->data + (c0 + j) * nb1);
++                    }
++                    for (int64_t ir0 = iir0; ir0 < ir0_hi; ++ir0) {
++                        float out[IVB_COLS_MAX];
++                        ivb_q8_0_row_cols((int) ne00, (const char *) src0->data + ir0 * nb01, cols, out, nc);
++                        for (int j = 0; j < nc; j++) {
++                            dcol[j][ir0] = out[j];
++                        }
++                    }
++                }
++                continue;
++            }
++#endif
+             for (int64_t ir1 = iir1; ir1 < iir1 + blck_1 && ir1 < ir1_end; ir1 += num_rows_per_vec_dot) {
+                 const int64_t i13 = (ir1 / (ne12 * ne1));
+                 const int64_t i12 = (ir1 - i13 * ne12 * ne1) / ne1;
+@@ -1473,7 +1527,11 @@ UseGgmlGemm1:;
+     ggml_barrier(params->threadpool);
+ 
+ #if GGML_USE_LLAMAFILE
++#ifdef GGML_IVB_Q8_0_COLS
++    if (!params->use_ref && src1->type != vec_dot_type && !ggml_ivb_q8_0_cols(src0, src1)) {
++#else
+     if (!params->use_ref && src1->type != vec_dot_type) {
++#endif
+         const void* wdata = (src1->type == vec_dot_type) ? src1->data : params->wdata;
+         const size_t row_size = ggml_row_size(vec_dot_type, ne10);
+ 
