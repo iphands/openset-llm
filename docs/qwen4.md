@@ -45,7 +45,7 @@ checks both. The weights are Apache 2.0 and are not redistributed here.
 | Threads | one per physical core | `--threads N` |
 | Context | 16,384 tokens | `--ctx N` |
 | Thinking | off, with the model card's sampling for it (temperature 0.7, top-p 0.8, top-k 20, presence penalty 1.5) | `--think` (temperature 1.0, top-p 0.95, top-k 20) |
-| Speculative decoding with the model's own MTP head | off: on noir it is 18–27 % faster at the median, and slower than plain decoding on some prompts ([Speed on noir](#speed-on-noir)) | `--spec` (drafts 2 tokens ahead; `--spec-depth N`) |
+| Speculative decoding with the model's own MTP head | off: on noir it is 18–27 % faster at the median, and slower than plain decoding on some prompts ([Speed on noir](#speed-on-noir)) | `--spec` (drafts 3 tokens ahead, stops at draft probability 0.5, over the 65,536 most frequent tokens; `--spec-depth N`) |
 | Several requests at once | one | `--multi N`: llama-server's own slots, `--ctx` each |
 
 A request that sets its own sampling values wins over these defaults. `--kv8`, `--kv6`, `--kv5`,

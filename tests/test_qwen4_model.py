@@ -342,12 +342,13 @@ class ServeQwen4(unittest.TestCase):
     def test_speculation_is_on_request_only(self):
         argv, notes = self.argv("--spec")
         self.assertEqual(self.value(argv, "--spec-type"), "draft-mtp")
-        self.assertEqual(self.value(argv, "--spec-draft-n-max"), "2")
-        self.assertIn("speculation: on at depth 2, draft head over 65536 tokens, streams: 1", notes)
+        self.assertEqual(self.value(argv, "--spec-draft-n-max"), "3")
+        self.assertEqual(self.value(argv, "--spec-draft-p-min"), "0.5")
+        self.assertIn("speculation: on at depth 3, draft head over 65536 tokens, streams: 1", notes)
         # bench/quick.sh prints what stands between the status line's last "(" and ")": nothing in it may use brackets
         status = next(line for line in notes.splitlines() if line.startswith("serving on"))
         self.assertEqual(status.count("("), 1)
-        self.assertEqual(self.value(self.argv("--spec", "--spec-depth", "3")[0], "--spec-draft-n-max"), "3")
+        self.assertEqual(self.value(self.argv("--spec", "--spec-depth", "2")[0], "--spec-draft-n-max"), "2")
         self.assertNotIn("--spec-type", self.argv("--spec", "--no-spec")[0])
         (self.mdir / "no-mtp").touch()                                    # installed with --no-mtp
         self.assertNotIn("--spec-type", self.argv("--spec")[0])
@@ -361,7 +362,7 @@ class ServeQwen4(unittest.TestCase):
         self.assertEqual(json.loads(env_file.read_text()), {})
         argv, notes = self.argv("--spec", FIXTURE_ENV=str(env_file), GGML_IVB_DRAFT_VOCAB="0")
         self.assertEqual(json.loads(env_file.read_text()), {"GGML_IVB_DRAFT_VOCAB": "0"})
-        self.assertIn("speculation: on at depth 2, streams: 1", notes)
+        self.assertIn("speculation: on at depth 3, streams: 1", notes)
         argv, notes = self.argv("--spec", FIXTURE_ENV=str(env_file), GGML_IVB_DRAFT_VOCAB="32768")
         self.assertEqual(json.loads(env_file.read_text())["GGML_IVB_DRAFT_VOCAB"], "32768")
         self.assertIn("draft head over 32768 tokens", notes)

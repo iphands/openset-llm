@@ -21,7 +21,7 @@
 #   ./serve --model 9b            # which installed model: 27b, 27b-2.5, 9b, 4b, 2b, qwen4-35b-a3b (also OPENSET_LLM_MODEL).
 #                                 #   Default: the one ./install.sh --model prepared last, else 27b
 #   ./serve --model qwen4-35b-a3b # Qwen4-35B-A3B, 4-bit, on mainline llama.cpp (docs/qwen4.md): one thread per core, 16k
-#                                 #   context, speculation off unless --spec. The ternary models' flags (--kv8, --kv6,
+#                                 #   context, speculation off unless --spec (depth 3). The ternary models' flags (--kv8, --kv6,
 #                                 #   --kv5, --fl128, --spec-adapt, --no-x1) do not apply to it.
 #   ./serve --model qwen4-35b-a3b --model-file /path/to/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
 #                                 # a copy you downloaded yourself (also OPENSET_LLM_MODEL_FILE); its second file,
@@ -148,11 +148,14 @@ if [ "$ENGINE" = mainline ]; then
   ALIAS=openset-llm
   for a in "${EXTRA[@]}"; do case $a in -a|--alias) ALIAS= ;; esac; done
   [ -n "$ALIAS" ] && args+=(--alias "$ALIAS")
-  # Speculation with the model's own multi-token-prediction head: off until it has been measured on a CPU. --spec turns
-  # it on, drafting 2 tokens ahead (--spec-depth N).
+  # Speculation with the model's own multi-token-prediction head: off unless --spec. It drafts 3 tokens ahead
+  # (--spec-depth N) and stops a draft once the draft head's top choice has less than 0.5 probability: on noir, depth 3
+  # beats depth 2 by about 3 % and depth 4 by 9 % (a verify step of 5 tokens is past this fork's column kernels), and
+  # stopping at 0.5 is +3.8 % (0.7 is no better). docs/qwen4.md has the measurements.
   SPECNAME=off
   if [ "$SPEC" = 1 ] && [ "$SPEC_FORCE" = 1 ]; then
-    args+=(--spec-type draft-mtp --spec-draft-n-max "${DEPTH:-2}"); SPECNAME="on at depth ${DEPTH:-2}"   # no brackets: bench/quick.sh cuts the status line at its last "("
+    args+=(--spec-type draft-mtp --spec-draft-n-max "${DEPTH:-3}" --spec-draft-p-min 0.5)
+    SPECNAME="on at depth ${DEPTH:-3}"   # no brackets: bench/quick.sh cuts the status line at its last "("
     # the draft head over the 65,536 most frequent tokens instead of all 248,320 (mainline/patches/0003): +5.6 % at
     # depth 3 on noir, the same replies. GGML_IVB_DRAFT_VOCAB=0 drafts over the full vocabulary.
     IDS=$HERE/data/x1-draft-ids.txt
