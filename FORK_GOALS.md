@@ -241,7 +241,10 @@ Q4_K 7 %. Next:
 2. Columns for 5 to 8 tokens, if a deeper draft becomes worth it: the kernels take 4; the row stays in cache
    between groups of 4 columns, so it is a change to the hooks, not to the kernels.
 3. Q4_K and Q5_K expert columns are worth little: in a verify step of 4 tokens, 32 expert choices over 256
-   experts per layer, so most experts see one token.
+   experts per layer, so most experts see one token. A faster single-token Q4_K / Q5_K routine is not worth it
+   either: llama.cpp's own read at 94 to 96 % of a plain read with 10 threads (89 to 93 % at the down
+   projections' 512 values; `bench/ivb/kquant-stock-bench.cpp`, noir, 2026-12-14), so at most about 1 % overall.
+   Their share of a step (21 % with everything on) is the experts a verify step touches: up to 4x a token's.
 
 ### G4. Agent loops (optional)
 
