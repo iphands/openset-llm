@@ -251,7 +251,7 @@ class InstallQwen4(unittest.TestCase):
 
 class ServeQwen4(unittest.TestCase):
     """./serve --model qwen4-35b-a3b starts mainline llama-server: one thread per physical core, the model card's
-    sampling, speculation only on request, and none of the ternary models' switches."""
+    sampling, speculation on (off with --no-spec or --multi), and none of the ternary models' switches."""
 
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -310,12 +310,12 @@ class ServeQwen4(unittest.TestCase):
         # the model card's non-thinking sampling
         self.assertEqual([self.value(argv, f) for f in ("--temp", "--top-p", "--top-k", "--presence-penalty")],
                          ["0.7", "0.8", "20", "1.5"])
-        self.assertNotIn("--spec-type", argv)
+        self.assertEqual(self.value(argv, "--spec-type"), "draft-mtp")
         # the 8 GB guard rails of the ternary models are not this model's
         for flag in ("--cache-ram", "--ctx-checkpoints", "-ub", "-ctk"):
             self.assertNotIn(flag, argv)
-        self.assertIn(f"(model: {MODEL}, engine: llama.cpp, threads: 10 of 10 cores / 20 logical, speculation: off, "
-                      "streams: 1, ctx: 16384, thinking: off)", notes)
+        self.assertIn(f"(model: {MODEL}, engine: llama.cpp, threads: 10 of 10 cores / 20 logical, speculation: on at "
+                      "depth 3, draft head over 65536 tokens, streams: 1, ctx: 16384, thinking: off)", notes)
 
     def test_one_thread_per_physical_core(self):
         self.assertEqual(self.value(self.argv()[0], "-t"), "10")
@@ -339,7 +339,10 @@ class ServeQwen4(unittest.TestCase):
         self.assertEqual(self.value(argv, "-t"), "20")
         self.assertEqual(self.value(argv, "-m"), str(self.prefix / "models/model.gguf"))
 
-    def test_speculation_is_on_request_only(self):
+    def test_speculation_is_on_unless_turned_off(self):
+        self.assertNotIn("--spec-type", self.argv("--no-spec")[0])
+        self.assertNotIn("--spec-type", self.argv("--multi", "2")[0])          # several streams: not measured together
+        self.assertIn("--spec-type", self.argv("--multi", "2", "--spec")[0])
         argv, notes = self.argv("--spec")
         self.assertEqual(self.value(argv, "--spec-type"), "draft-mtp")
         self.assertEqual(self.value(argv, "--spec-draft-n-max"), "3")
@@ -358,7 +361,7 @@ class ServeQwen4(unittest.TestCase):
         self.argv("--spec", FIXTURE_ENV=str(env_file))
         self.assertEqual(json.loads(env_file.read_text()),
                          {"GGML_IVB_DRAFT_VOCAB": "65536", "GGML_IVB_DRAFT_IDS": str(ROOT / "data/x1-draft-ids.txt")})
-        self.argv(FIXTURE_ENV=str(env_file))                              # no speculation: no draft head
+        self.argv("--no-spec", FIXTURE_ENV=str(env_file))                 # no speculation: no draft head
         self.assertEqual(json.loads(env_file.read_text()), {})
         argv, notes = self.argv("--spec", FIXTURE_ENV=str(env_file), GGML_IVB_DRAFT_VOCAB="0")
         self.assertEqual(json.loads(env_file.read_text()), {"GGML_IVB_DRAFT_VOCAB": "0"})
