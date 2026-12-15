@@ -9,6 +9,7 @@
 #
 # Knobs (env): ROUNDS 2 (each round is A B or B A), PROMPTS 4, TOKENS 96, MODELS the folder with the model files
 # (default /main/scratch/ai/llm/models/gguf), PODMAN podman. ENV_A / ENV_B are podman options, usually -e NAME=VALUE.
+# ARGS_A / ARGS_B: serve arguments for one arm only, after the shared ones (ARGS_B="--spec-depth 4": the last wins).
 #
 # Prints one line per arm (median decode tok/s, drafts accepted, tok/s per prompt), then the medians of A and B over
 # all their arms and the median over prompts of B / A. Each arm costs a server start (seconds, with the model in the
@@ -62,9 +63,11 @@ print(f"{sys.argv[2]} ({sys.argv[3] or 'no env'}): {st.median(r['tps']):.2f} tok
 PY
 }
 
-echo "== $(date -Is) A: ${A:-no env}  B: ${B:-no env}  serve $*  ($ROUNDS rounds, $PROMPTS prompts x $TOKENS tokens)"
+echo "== $(date -Is) A: ${A:-no env} ${ARGS_A:-}  B: ${B:-no env} ${ARGS_B:-}  serve $*  ($ROUNDS rounds, $PROMPTS prompts x $TOKENS tokens)"
 for r in $(seq 1 "$ROUNDS"); do
-  if [ $((r % 2)) = 1 ]; then arm A "$A" "$@"; arm B "$B" "$@"; else arm B "$B" "$@"; arm A "$A" "$@"; fi
+  # shellcheck disable=SC2086  # ARGS_A / ARGS_B are words
+  if [ $((r % 2)) = 1 ]; then arm A "$A" "$@" ${ARGS_A:-}; arm B "$B" "$@" ${ARGS_B:-}
+  else arm B "$B" "$@" ${ARGS_B:-}; arm A "$A" "$@" ${ARGS_A:-}; fi
 done
 python3 - "$OUT/A" "$OUT/B" <<'PY'
 import json, statistics as st, sys
