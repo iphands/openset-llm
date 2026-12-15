@@ -80,12 +80,15 @@ unchanged), so upstream can still be merged. Their engine is in `bin/`, this mod
   **That is not a number for noir**: a different CPU, memory and thread count. It shows that the AVX-only
   path loads and answers. llama.cpp does not log which variant it picked; it takes the best one the CPU
   supports, which among those four is `ivybridge`.
+- `AS_NOIR=1 ./myscripts/run bench --prompts 2 --tokens 48 --spec`, same machine: `bench/quick.sh` runs
+  inside the image, and `--spec` starts and drafts (11.6 tok/s plain, 16.7 with `--spec`, 77 % of drafts
+  accepted). Two prompts of 48 tokens on the wrong CPU: enough to say it works, not how much it gains.
 
 ### Not done, not measured
 
 - Nothing has run on noir. No speed for this model on a CPU without AVX2 exists, here or published.
 - No kernel has been written. `mainline/kernels/` and `mainline/patches/` do not exist yet.
-- Speculation (`--spec`) was not started even once.
+- Speculation (`--spec`) has had one tiny check and no measurement (see above).
 - `docs/qwen4.md` is a short how-to; `README.md` is still upstream's and does not mention this model.
 
 ## Goals, in order

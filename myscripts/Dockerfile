@@ -31,7 +31,8 @@ ARG FORK_REF=unknown
 LABEL org.opencontainers.image.source="https://github.com/iphands/openset-llm" \
       org.opencontainers.image.revision="$FORK_REF" \
       org.opencontainers.image.description="Qwen4-35B-A3B (4-bit GGUF) on mainline llama.cpp, every x86-64 CPU variant"
-ENV OPENSET_LLM_HOME=/opt/openset-llm \
+ENV OPENSET_LLM_COMMIT="$FORK_REF" \
+    OPENSET_LLM_HOME=/opt/openset-llm \
     OPENSET_LLM_MODEL=qwen4-35b-a3b \
     OPENSET_LLM_MODEL_FILE=/models/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
 EXPOSE 8080

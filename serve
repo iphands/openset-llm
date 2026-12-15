@@ -152,7 +152,7 @@ if [ "$ENGINE" = mainline ]; then
   # it on, drafting 2 tokens ahead (--spec-depth N).
   SPECNAME=off
   if [ "$SPEC" = 1 ] && [ "$SPEC_FORCE" = 1 ]; then
-    args+=(--spec-type draft-mtp --spec-draft-n-max "${DEPTH:-2}"); SPECNAME="on (draft ${DEPTH:-2})"
+    args+=(--spec-type draft-mtp --spec-draft-n-max "${DEPTH:-2}"); SPECNAME="on at depth ${DEPTH:-2}"   # no brackets: bench/quick.sh cuts the status line at its last "("
   fi
   export LD_LIBRARY_PATH="$BIN${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   SHOW=$HOST

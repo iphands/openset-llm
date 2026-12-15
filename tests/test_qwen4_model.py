@@ -334,7 +334,10 @@ class ServeQwen4(unittest.TestCase):
         argv, notes = self.argv("--spec")
         self.assertEqual(self.value(argv, "--spec-type"), "draft-mtp")
         self.assertEqual(self.value(argv, "--spec-draft-n-max"), "2")
-        self.assertIn("speculation: on (draft 2)", notes)
+        self.assertIn("speculation: on at depth 2, streams: 1", notes)
+        # bench/quick.sh prints what stands between the status line's last "(" and ")": nothing in it may use brackets
+        status = next(line for line in notes.splitlines() if line.startswith("serving on"))
+        self.assertEqual(status.count("("), 1)
         self.assertEqual(self.value(self.argv("--spec", "--spec-depth", "3")[0], "--spec-draft-n-max"), "3")
         self.assertNotIn("--spec-type", self.argv("--spec", "--no-spec")[0])
         (self.mdir / "no-mtp").touch()                                    # installed with --no-mtp
