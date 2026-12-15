@@ -241,7 +241,9 @@ DRY_RUN=1 ./myscripts/publish     # what would be pushed. The real run is the ow
   `AS_NOIR=1` exercises noir's code path on cosmo. It cannot tell you how fast noir is.
 - `publish` refuses a dirty tree, an image whose revision label is not `HEAD`, and a commit that is on no
   remote branch. Order: commit, owner pushes, `build`, owner runs `publish`, then the `containers`
-  repository moves its `FROM` tag.
+  repository moves its `FROM` tag. `publish --dirty` (owner's choice, 2026-12-14) pushes the build of
+  uncommitted work as `qwen4-<commit>-dirty` and moves `:qwen4` to it, warning instead of refusing; the next
+  dirty build of the same commit replaces that tag.
 - `install.sh`: upstream's test `tests/test_install_cached_engine_preflight.py` evaluates the **first**
   line that starts with `stamp=`. Keep the PrismML stamp line first, or that test hangs on `cat` with no
   arguments.
