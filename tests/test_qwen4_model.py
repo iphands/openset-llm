@@ -187,9 +187,10 @@ class InstallQwen4(unittest.TestCase):
 
     def engine_tools(self):
         """git and cmake that record what they are asked and leave an 'engine' behind, so the build path runs without
-        a network or a compiler."""
+        a network or a compiler. The checkout git makes has the folder mainline/apply.sh copies kernels into."""
         command(self.tools / "git", "#!/bin/sh\necho \"$*\" >> \"$GIT_LOG\"\n"
-                "case \" $* \" in *\" cat-file \"*) exit 1 ;; *\" init \"*) for last; do :; done; mkdir -p \"$last\" ;; esac\nexit 0\n")
+                "case \" $* \" in *\" cat-file \"*) exit 1 ;; *\" init \"*) for last; do :; done; "
+                "mkdir -p \"$last/ggml/src/ggml-cpu\" ;; esac\nexit 0\n")
         command(self.tools / "cmake", "#!/bin/sh\necho \"$*\" >> \"$CMAKE_LOG\"\n"
                 "if [ \"$1\" = --build ]; then mkdir -p \"$2/bin\"; printf '#!/bin/sh\\nexit 0\\n' > \"$2/bin/llama-server\"; chmod +x \"$2/bin/llama-server\"; fi\n")
         for name in ("c++", "ninja"):
@@ -205,6 +206,11 @@ class InstallQwen4(unittest.TestCase):
         git = (self.work / "git").read_text()
         self.assertIn(f"fetch -q --depth 1 https://github.com/ggml-org/llama.cpp {MAINLINE_SHA}", git)
         self.assertNotIn("PrismML", git)
+        # this fork's kernels and patches for the mainline engine are put into the checkout before it is built
+        for patch in sorted((ROOT / "mainline/patches").glob("0*.patch")):
+            self.assertIn(f"apply {patch}", git)
+        for kernel in sorted((ROOT / "mainline").glob("kernels/*")):
+            self.assertTrue((self.prefix / "llama.cpp-mainline/ggml/src/ggml-cpu" / kernel.name).exists(), kernel.name)
         cmake = (self.work / "cmake").read_text()
         self.assertIn("-DGGML_CPU_ALL_VARIANTS=ON", cmake)
         self.assertIn("-DGGML_NATIVE=OFF", cmake)
