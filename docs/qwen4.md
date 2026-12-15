@@ -3,9 +3,10 @@
 `--model qwen4-35b-a3b` runs Qwen4-35B-A3B in unsloth's 4-bit GGUF build (`UD-Q4_K_XL`). It is different
 from every other model on [models.md](models.md):
 
-- It is **not a ternary model**, so none of this repository's kernels are used. The engine is mainline
-  llama.cpp `v1.1.1` exactly as released, built next to the ternary models' engine (`bin-mainline/`).
-  The pinned PrismML fork cannot load this model: it has no `qwen4exp` architecture.
+- It is **not a ternary model**, so none of the ternary kernels are used. The engine is mainline llama.cpp
+  `v1.1.1` with this fork's own kernels for CPUs with AVX and no AVX2 (`mainline/`), built next to the ternary
+  models' engine (`bin-mainline/`). The pinned PrismML fork cannot load this model: it has no `qwen4exp`
+  architecture.
 - It was added for one machine, a Xeon E5-2690 v2 (AVX and F16C, no AVX2). What is planned for that CPU,
   and what exists today, is in [FORK_GOALS.md](../FORK_GOALS.md).
 - It has been measured on that machine only: [Speed on noir](#speed-on-noir). The numbers on the other
@@ -125,6 +126,25 @@ prompts and are left out of the reading below):
 So plain decoding is close to what the memory system allows: about 117 ms a token against about 82 ms to read
 3.1 GB at 38 GB/s. No faster dot product for a single token can win much (FORK_GOALS.md, "Kernels tried"). What
 can is reading the weights once for several tokens: speculation.
+
+## This fork's kernels on noir
+
+**Q8_0 against 2 to 4 tokens in one pass** (`mainline/kernels/ivb-q8_0-cols.h`, `mainline/patches/0001`): the
+matmuls of a speculative verify step. Stock llama.cpp gives them to llamafile, which for 3 tokens reads the Q8_0
+weights twice. The kernel is used only by the `sandybridge` and `ivybridge` CPU variants; `GGML_IVB=0` in the
+environment turns it off. One image, the kernel off and on, two rounds in opposite orders (`quick.sh --spec-depth
+1,2,3`, the image built from `35fc1be` plus the patch, 2026-12-14), decode tok/s, median:
+
+| | kernel off (two runs) | kernel on (two runs) | change of the means |
+|---|---|---|---|
+| plain decoding | 8.23, 8.15 | 8.55, 8.26 | none: the path is not touched |
+| `--spec-depth 1` | 10.13, 9.95 | 10.09, 10.06 | 0 % |
+| `--spec-depth 2` (`--spec`) | 9.81, 9.67 | 10.58, 10.97 | **+11 %** |
+| `--spec-depth 3` | 10.19, 10.79 | 11.74, 10.86 | **+8 %** |
+
+With the kernel, depth 3 is 1.37x plain decoding (mean of the two runs). Every column it computes has the same bits
+as llama.cpp's single-token routine, so plain decoding gives the same replies as before; with speculation, 13 of 24
+replies equal plain decoding's whether the kernel is on or off (cosmo, `ivybridge` variant).
 
 ## Container image
 
