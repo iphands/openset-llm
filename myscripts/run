@@ -25,7 +25,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 case ${1:-} in -h|--help) sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "${BASH_SOURCE[0]}"; exit 0 ;; esac
 
 TAG=${TAG:-$TAG_LOCAL}
-PORT=${PORT:-8090}; BIND=${BIND:-127.0.0.1}; NAME=${NAME:-openset-qwen4}
+PORT=${PORT:-8090}; BIND=${BIND:-0.0.0.0}; NAME=${NAME:-openset-qwen4}
 if [ -z "${MODELS:-}" ]; then
   for d in /main/scratch/ai/llm/models/gguf /mnt/noir/scratch/ai/llm/models/gguf; do
     [ -d "$d" ] && { MODELS=$d; break; }
