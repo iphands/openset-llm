@@ -303,5 +303,6 @@ DRY_RUN=1 ./myscripts/publish     # what would be pushed. The real run is the ow
 4. ~~Is memory bandwidth or compute the limit at 10 threads?~~ Memory, for the largest part: Q8_0 and Q6_K
    read at about memory speed (G1.5, G2). Five threads give about 80 % of ten.
 5. ~~`--presence-penalty 1.5` may hurt code generation.~~ Decided (owner, 2026-12-14): `serve` is set up for
-   coding, thinking on at reasoning effort xhigh with the coding sampling settings (temperature 0.6, top-p 0.95,
-   top-k 20, presence penalty 0); `--no-think` gives the non-thinking settings with 1.5.
+   coding, thinking on at reasoning effort xhigh with the Qwen4 card's thinking-mode sampling (temperature 1.0,
+   top-p 0.95, top-k 20, presence penalty 0; the card, Qwen/Qwen4-35B-A3B-FP8, has no coding profile);
+   `--no-think` gives the non-thinking settings with 1.5.

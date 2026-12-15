@@ -306,11 +306,11 @@ class ServeQwen4(unittest.TestCase):
         self.assertEqual(self.value(argv, "-np"), "1")
         self.assertIn("--jinja", argv)
         self.assertEqual(self.value(argv, "--alias"), "openset-llm")
-        # set up for coding: thinking at xhigh, the coding sampling settings (temperature 0.6, no presence penalty)
+        # set up for coding: thinking at xhigh with the Qwen4 card's thinking-mode sampling
         self.assertEqual(self.value(argv, "--reasoning"), "on")
         self.assertEqual(self.value(argv, "--reasoning-effort"), "xhigh")
         self.assertEqual([self.value(argv, f) for f in ("--temp", "--top-p", "--top-k", "--min-p", "--presence-penalty")],
-                         ["0.6", "0.95", "20", "0", "0"])
+                         ["1.0", "0.95", "20", "0", "0"])
         self.assertEqual(self.value(argv, "--spec-type"), "draft-mtp")
         # the 8 GB guard rails of the ternary models are not this model's
         for flag in ("--cache-ram", "--ctx-checkpoints", "-ub", "-ctk"):

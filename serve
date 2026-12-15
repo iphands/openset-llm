@@ -138,11 +138,11 @@ if [ "$ENGINE" = mainline ]; then
     echo "--kv8, --kv6, --kv5, --fl128, --spec-adapt and --no-x1 belong to the ternary models; the $MODEL_ID model runs on mainline llama.cpp" >&2
     exit 2
   fi
-  # Set up for coding (the owner's choice, 2026-12-14). Thinking on at reasoning effort xhigh, which this model's chat
-  # template accepts (xhigh, high, low, off), with the coding sampling settings: the Qwen3.6 card's "thinking mode for
-  # precise coding tasks", temperature 0.6, top-p 0.95, top-k 20, min-p 0, presence penalty 0 (the Qwen4 card gives one
-  # thinking profile, temperature 1.0, and no coding one; a presence penalty taxes every name code repeats). --no-think:
-  # the Qwen4 card's non-thinking settings. 64k context: xhigh thinking and the code after it outgrow 16k.
+  # Set up for coding (the owner's choice, 2026-12-14). Thinking on at reasoning effort xhigh, "for complex tasks where
+  # quality matters most" in the Qwen4 card (Qwen/Qwen4-35B-A3B-FP8; the chat template's levels are xhigh, high, low,
+  # off), with the card's thinking-mode sampling settings: temperature 1.0, top-p 0.95, top-k 20, min-p 0, presence
+  # penalty 0. The card has no separate coding profile. --no-think: the card's non-thinking settings. 64k context: xhigh
+  # thinking and the code after it outgrow 16k.
   [ "$THINK_SET" = 1 ] || THINK=on
   [ "$EFFORT_SET" = 1 ] || EFFORT=xhigh
   case $EFFORT in xhigh|high|low) ;; *) echo "--effort takes xhigh, high or low (got: $EFFORT); --no-think turns thinking off" >&2; exit 2 ;; esac
@@ -156,7 +156,7 @@ if [ "$ENGINE" = mainline ]; then
   args=(-m "$MODEL" -t "$THREADS" -c "$CTX_TOTAL" -np "$NP" --jinja --reasoning "$THINK" --host "$HOST" --port "$PORT")
   # sampling settings as the server's defaults (above); a request that sets its own wins
   if [ "$THINK" = on ]; then
-    args+=(--reasoning-effort "$EFFORT" --temp 0.6 --top-p 0.95 --top-k 20 --min-p 0 --presence-penalty 0)
+    args+=(--reasoning-effort "$EFFORT" --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0 --presence-penalty 0)
     THINKNAME=$EFFORT
   else
     args+=(--temp 0.7 --top-p 0.8 --top-k 20 --min-p 0 --presence-penalty 1.5)
