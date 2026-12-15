@@ -10,6 +10,8 @@
 # Knobs (env): ROUNDS 2 (each round is A B or B A), PROMPTS 4, TOKENS 96, MODELS the folder with the model files
 # (default /main/scratch/ai/llm/models/gguf), PODMAN podman. ENV_A / ENV_B are podman options, usually -e NAME=VALUE.
 # ARGS_A / ARGS_B: serve arguments for one arm only, after the shared ones (ARGS_B="--spec-depth 4": the last wins).
+# PICK=stride: the prompts quick.sh takes (spread over the set, long ones among them: slow to read) instead of the
+# shortest.
 #
 # Prints one line per arm (median decode tok/s, drafts accepted, tok/s per prompt), then the medians of A and B over
 # all their arms and the median over prompts of B / A. Each arm costs a server start (seconds, with the model in the
@@ -17,7 +19,7 @@
 set -euo pipefail
 [ $# -ge 3 ] || { sed -n 2,16p "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 IMG=$1 A=$2 B=$3; shift 3
-ROUNDS=${ROUNDS:-2} PROMPTS=${PROMPTS:-4} TOKENS=${TOKENS:-96}
+ROUNDS=${ROUNDS:-2} PROMPTS=${PROMPTS:-4} TOKENS=${TOKENS:-96} PICK=${PICK:-shortest}
 MODELS=${MODELS:-/main/scratch/ai/llm/models/gguf}
 read -r -a PODMAN <<<"${PODMAN:-podman}"
 OUT=$(mktemp -d)
@@ -34,12 +36,14 @@ for i in $(seq 1 900); do
   sleep 1
 done
 curl -sf http://127.0.0.1:8299/health >/dev/null || { tail -5 /tmp/serve.log >&2; exit 1; }
-python3 - "$app/bench/prompts24.jsonl" "$PROMPTS" "$TOKENS" <<PY
+python3 - "$app/bench/prompts24.jsonl" "$PROMPTS" "$TOKENS" "$PICK" <<PY
 import json, sys, urllib.request
-path, n, ntok = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+path, n, ntok, pick = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
 P = [json.loads(l) for l in open(path)]
-# the shortest prompts: reading a long prompt takes longer than decoding 96 tokens on a CPU, and decoding is measured
-P = sorted(P, key=lambda p: sum(len(m["content"]) for m in p["messages"]))[:n]
+if pick == "stride":
+    P = P[:: max(1, len(P) // n)][:n]
+else:   # the shortest: reading a long prompt takes longer than decoding 96 tokens on a CPU, and decoding is measured
+    P = sorted(P, key=lambda p: sum(len(m["content"]) for m in p["messages"]))[:n]
 tps, dn, da = [], 0, 0
 for p in P:
     body = {"messages": p["messages"], "max_tokens": ntok, "temperature": 0, "cache_prompt": False}
@@ -53,7 +57,7 @@ arm() {   # arm <label> <env options> [serve args...]: one fresh server, one JSO
   local label=$1 envs=$2
   shift 2
   # shellcheck disable=SC2086  # the env options are words
-  "${PODMAN[@]}" run --rm --name "ab-$label-$$" $envs -e PROMPTS="$PROMPTS" -e TOKENS="$TOKENS" \
+  "${PODMAN[@]}" run --rm --name "ab-$label-$$" $envs -e PROMPTS="$PROMPTS" -e TOKENS="$TOKENS" -e PICK="$PICK" \
     -v "$MODELS:/models:ro" --entrypoint /bin/sh "$IMG" -c "$INNER" sh "$@" >>"$OUT/$label"
   python3 - "$OUT/$label" "$label" "$envs" <<'PY'
 import json, statistics as st, sys
@@ -63,7 +67,7 @@ print(f"{sys.argv[2]} ({sys.argv[3] or 'no env'}): {st.median(r['tps']):.2f} tok
 PY
 }
 
-echo "== $(date -Is) A: ${A:-no env} ${ARGS_A:-}  B: ${B:-no env} ${ARGS_B:-}  serve $*  ($ROUNDS rounds, $PROMPTS prompts x $TOKENS tokens)"
+echo "== $(date -Is) A: ${A:-no env} ${ARGS_A:-}  B: ${B:-no env} ${ARGS_B:-}  serve $*  ($ROUNDS rounds, $PROMPTS $PICK prompts x $TOKENS tokens)"
 for r in $(seq 1 "$ROUNDS"); do
   # shellcheck disable=SC2086  # ARGS_A / ARGS_B are words
   if [ $((r % 2)) = 1 ]; then arm A "$A" "$@" ${ARGS_A:-}; arm B "$B" "$@" ${ARGS_B:-}
